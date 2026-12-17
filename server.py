@@ -294,6 +294,84 @@ def gen_class_code(conn, name: str) -> str:
     return f"KLS-{int(time.time()) % 1000}"
 
 
+def resolve_user_row(conn, name: str, target_role: str = "", account_key: str = ""):
+    norm_role = "teacher" if target_role == "teacher" else ("student" if target_role == "student" else "")
+    clean_acc = str(account_key or "").strip().lower()
+    base_key = str(name or "").strip().lower()
+    candidates = []
+    seen = set()
+
+    def push_cand(cand: str):
+        if cand and cand not in seen:
+            seen.add(cand)
+            candidates.append(cand)
+
+    push_cand(clean_acc)
+    if base_key:
+        if norm_role == "teacher":
+            push_cand(f"guru__{base_key}")
+            push_cand(base_key)
+            push_cand(f"siswa__{base_key}")
+        elif norm_role == "student":
+            push_cand(f"siswa__{base_key}")
+            push_cand(base_key)
+            push_cand(f"guru__{base_key}")
+        else:
+            push_cand(base_key)
+            push_cand(f"siswa__{base_key}")
+            push_cand(f"guru__{base_key}")
+
+    for cand in candidates:
+        row = conn.execute("SELECT * FROM users WHERE username_key = ?", (cand,)).fetchone()
+        if not row:
+            continue
+        doc_role = "teacher" if row["role"] == "teacher" else "student"
+        if not norm_role or doc_role == norm_role:
+            return row
+    return None
+
+
+def pick_new_user_key(conn, name: str, target_role: str):
+    if resolve_user_row(conn, name, target_role):
+        msg = (
+            "Akun Guru dengan nama ini sudah terdaftar. Pilih Masuk Guru atau gunakan nama lain."
+            if target_role == "teacher"
+            else "Akun Siswa dengan nama ini sudah terdaftar. Pilih Masuk Siswa atau gunakan nama lain."
+        )
+        return "", msg
+    base_key = str(name or "").strip().lower()
+    prefs = (
+        [f"guru__{base_key}", base_key, f"guru2__{base_key}"]
+        if target_role == "teacher"
+        else [base_key, f"siswa__{base_key}", f"siswa2__{base_key}"]
+    )
+    for cand in prefs:
+        if not conn.execute("SELECT 1 FROM users WHERE username_key = ?", (cand,)).fetchone():
+            return cand, ""
+    prefix = "guru" if target_role == "teacher" else "siswa"
+    return f"{prefix}_{int(time.time()) % 100000}_{base_key}", ""
+
+
+def collect_room_online_markers():
+    acc_keys = set()
+    role_pairs = set()
+    for rm in WORLD_ROOMS.values():
+        prune_room(rm)
+        for pk, p in rm["players"].items():
+            p_role = "teacher" if p.get("role") == "teacher" else "student"
+            if p.get("accountKey"):
+                acc_keys.add(str(p.get("accountKey")).lower())
+            role_pairs.add(f"{p_role}|{str(pk).lower()}")
+    return acc_keys, role_pairs
+
+
+def is_user_online_in_rooms(u_key: str, display_name: str, role: str, acc_keys: set, role_pairs: set) -> bool:
+    uk = str(u_key or "").lower()
+    r = "teacher" if role == "teacher" else "student"
+    base_name = str(display_name or uk).strip().lower()
+    return (uk in acc_keys) or (f"{r}|{uk}" in role_pairs) or (f"{r}|{base_name}" in role_pairs)
+
+
 def quiz_row_to_dict(row) -> dict:
     try:
         qs = json.loads(row["questions_json"] or "[]")
@@ -582,10 +660,7 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                     "SELECT username_key, display_name, role, avatar, class_code, progress_json, last_activity, updated_at "
                     "FROM users WHERE role = 'student' ORDER BY updated_at DESC"
                 ).fetchall()
-                online_keys = set()
-                for rm in WORLD_ROOMS.values():
-                    prune_room(rm)
-                    online_keys.update(rm["players"].keys())
+                online_acc, online_pairs = collect_room_online_markers()
                 now_hb = time.time()
                 students = []
                 for r in rows:
@@ -597,7 +672,7 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                     except Exception:
                         prog = {}
                     u_key = r["username_key"]
-                    is_online = (u_key in online_keys) or ((now_hb - ONLINE_HEARTBEAT.get(u_key, 0)) <= 90)
+                    is_online = is_user_online_in_rooms(u_key, r["display_name"], r["role"], online_acc, online_pairs) or ((now_hb - ONLINE_HEARTBEAT.get(u_key, 0)) <= 90)
                     students.append({
                         "usernameKey": u_key,
                         "name": r["display_name"],
@@ -735,22 +810,20 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
             if len(pin) < 4:
                 return self.send_json(400, {"ok": False, "error": "PIN / Password minimal 4 karakter."})
 
-            key = name.lower()
             now_ts = int(time.time())
             with LOCK:
-                ONLINE_HEARTBEAT[key] = time.time()
                 conn = get_db()
                 if role == "teacher":
                     active_tc = get_active_teacher_code(conn)
                     if not teacher_code or teacher_code != active_tc:
                         conn.close()
                         return self.send_json(403, {"ok": False, "error": "Kode Akses Guru salah! Hubungi Developer/Admin untuk kode aktif terbaru."})
-                row = conn.execute("SELECT * FROM users WHERE username_key = ?", (key,)).fetchone()
 
                 if mode == "register":
-                    if row is not None:
+                    user_key, alloc_err = pick_new_user_key(conn, name, role)
+                    if alloc_err:
                         conn.close()
-                        return self.send_json(409, {"ok": False, "error": "Nama sudah terdaftar. Pilih tab Masuk atau gunakan nama lain."})
+                        return self.send_json(409, {"ok": False, "error": alloc_err})
                     eff_cc = ""
                     if role == "teacher":
                         if req_cc:
@@ -782,21 +855,29 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                         conn.execute(
                             "INSERT INTO users (username_key, display_name, pin_hash, role, avatar, class_code, progress_json, last_activity, updated_at) "
                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                            (key, name, hash_pin(pin), role, avatar, eff_cc, json.dumps(init_prog), "Lobby", now_ts),
+                            (user_key, name, hash_pin(pin), role, avatar, eff_cc, json.dumps(init_prog), "Lobby", now_ts),
                         )
+                    ONLINE_HEARTBEAT[user_key] = time.time()
                     conn.close()
                     return self.send_json(200, {
                         "ok": True,
-                        "user": {"usernameKey": key, "name": name, "role": role, "avatar": avatar, "classCode": eff_cc, "classCodes": class_entries, "progress": init_prog}
+                        "user": {"accountKey": user_key, "usernameKey": user_key, "name": name, "role": role, "avatar": avatar, "classCode": eff_cc, "classCodes": class_entries, "progress": init_prog}
                     })
                 else:
+                    row = resolve_user_row(conn, name, role)
                     if row is None:
                         conn.close()
-                        return self.send_json(404, {"ok": False, "error": "Akun belum terdaftar. Pilih 'Daftar Baru' terlebih dahulu."})
+                        err_msg = (
+                            "Akun Guru belum terdaftar. Pilih 'Daftar Guru' terlebih dahulu."
+                            if role == "teacher"
+                            else "Akun Siswa belum terdaftar. Pilih 'Daftar Siswa' terlebih dahulu."
+                        )
+                        return self.send_json(404, {"ok": False, "error": err_msg})
                     if row["pin_hash"] != hash_pin(pin):
                         conn.close()
                         return self.send_json(401, {"ok": False, "error": "PIN / Password salah."})
-                    eff_role = role if role == "teacher" else row["role"]
+                    user_key = row["username_key"]
+                    eff_role = "teacher" if row["role"] == "teacher" else "student"
                     cur_cc = clean_room_code(row["class_code"] if "class_code" in row.keys() else "")
                     eff_cc = cur_cc
                     class_entries = []
@@ -821,14 +902,16 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                     prog["classCode"] = eff_cc
                     with conn:
                         conn.execute(
-                            "UPDATE users SET role = ?, class_code = ?, progress_json = ? WHERE username_key = ?",
-                            (eff_role, eff_cc, json.dumps(prog), key),
+                            "UPDATE users SET role = ?, class_code = ?, progress_json = ?, updated_at = ? WHERE username_key = ?",
+                            (eff_role, eff_cc, json.dumps(prog), now_ts, user_key),
                         )
+                    ONLINE_HEARTBEAT[user_key] = time.time()
                     conn.close()
                     return self.send_json(200, {
                         "ok": True,
                         "user": {
-                            "usernameKey": key,
+                            "accountKey": user_key,
+                            "usernameKey": user_key,
                             "name": row["display_name"],
                             "role": eff_role,
                             "avatar": row["avatar"],
@@ -840,31 +923,35 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
 
         if parsed.path == "/api/progress":
             name = str(data.get("name", "")).strip()
-            if not name:
+            acc_key = str(data.get("accountKey", "")).strip().lower()
+            if not name and not acc_key:
                 return self.send_json(400, {"ok": False, "error": "Nama kosong."})
-            key = name.lower()
+            room_key = name.lower()
             progress = data.get("progress")
             if not isinstance(progress, dict):
                 progress = {}
+            p_role = "teacher" if progress.get("role") == "teacher" else ("student" if progress.get("role") == "student" else "")
             activity = str(data.get("activity", "Lobby"))[:60]
             now_ts = int(time.time())
             with LOCK:
-                ONLINE_HEARTBEAT[key] = time.time()
                 conn = get_db()
+                u_row = resolve_user_row(conn, name, p_role, acc_key)
+                user_key = u_row["username_key"] if u_row else (acc_key or room_key)
+                ONLINE_HEARTBEAT[user_key] = time.time()
                 with conn:
                     conn.execute(
                         "UPDATE users SET progress_json = ?, avatar = ?, last_activity = ?, updated_at = ? WHERE username_key = ?",
-                        (json.dumps(progress), str(progress.get("avatar", "penjelajah")), activity, now_ts, key),
+                        (json.dumps(progress), str(progress.get("avatar", "penjelajah")), activity, now_ts, user_key),
                     )
                 for rm in WORLD_ROOMS.values():
-                    if key in rm["players"]:
-                        rm["players"][key]["activity"] = activity
-                        rm["players"][key]["stars"] = calc_stars(progress)
-                        rm["players"][key]["coins"] = int(progress.get("coins", 0))
-                        rm["players"][key]["accuracy"] = calc_acc(progress)
+                    if room_key and room_key in rm["players"]:
+                        rm["players"][room_key]["activity"] = activity
+                        rm["players"][room_key]["stars"] = calc_stars(progress)
+                        rm["players"][room_key]["coins"] = int(progress.get("coins", 0))
+                        rm["players"][room_key]["accuracy"] = calc_acc(progress)
                         if isinstance(progress.get("equipped"), dict):
-                            rm["players"][key]["equipped"] = progress["equipped"]
-                        rm["players"][key]["lastSeen"] = time.time()
+                            rm["players"][room_key]["equipped"] = progress["equipped"]
+                        rm["players"][room_key]["lastSeen"] = time.time()
                 conn.close()
             return self.send_json(200, {"ok": True})
 
@@ -1478,7 +1565,7 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
             if not name or not raw_text:
                 return self.send_json(400, {"ok": False, "error": "Nama atau isi pesan kosong."})
             clean_text, is_flagged = filter_chat_text(raw_text)
-            key = name.lower()
+            acc_key = str(data.get("accountKey", "")).strip().lower()
             role = "teacher" if data.get("role") == "teacher" else "student"
             avatar = str(data.get("avatar", "penjelajah")).strip()[:30] or "penjelajah"
             photo_url = str(data.get("photoUrl", "")).strip()[:40000]
@@ -1486,7 +1573,8 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
             now_ms = int(time.time() * 1000)
             with LOCK:
                 conn = get_db()
-                u_row = conn.execute("SELECT role, display_name, progress_json FROM users WHERE username_key = ?", (key,)).fetchone()
+                u_row = resolve_user_row(conn, name, role, acc_key)
+                key = u_row["username_key"] if u_row else (acc_key or name.lower())
                 if u_row:
                     role = u_row["role"] or role
                     name = u_row["display_name"] or name
@@ -1511,14 +1599,15 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/global_chat/delete":
             msg_id = str(data.get("msgId", "")).strip()
             req_name = str(data.get("requesterName", "")).strip()
-            req_key = req_name.lower()
+            req_acc = str(data.get("requesterKey", "")).strip().lower()
+            req_key = req_acc or req_name.lower()
             req_role = str(data.get("requesterRole", "")).strip()
             admin_ok = is_valid_admin(data.get("adminCode", ""))
             if not msg_id or (not req_key and not admin_ok):
                 return self.send_json(400, {"ok": False, "error": "Data tidak lengkap."})
             with LOCK:
                 conn = get_db()
-                u_row = conn.execute("SELECT role FROM users WHERE username_key = ?", (req_key,)).fetchone() if req_key else None
+                u_row = resolve_user_row(conn, req_name, "teacher" if req_role == "teacher" else "", req_acc) if req_key else None
                 is_teacher = (u_row and u_row["role"] == "teacher") or (req_role == "teacher" and not u_row)
                 if not is_teacher and not admin_ok:
                     conn.close()
@@ -1535,14 +1624,16 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
             if topic not in VALID_TOPICS:
                 topic = "all"
             author_name = str(data.get("authorName", "")).strip()[:30]
-            author_key = author_name.lower()
+            author_acc = str(data.get("authorKey", "")).strip().lower()
+            author_base = author_name.lower()
+            req_role_hint = str(data.get("authorRole", "")).strip()
             req_code = clean_room_code(data.get("quizCode", ""))
             want_bank = bool(data.get("inClassBank", False))
             raw_qs = data.get("questions") if isinstance(data.get("questions"), list) else []
 
             if len(title) < 3:
                 return self.send_json(400, {"ok": False, "error": "Judul tantangan minimal 3 karakter."})
-            if not author_key:
+            if not author_base and not author_acc:
                 return self.send_json(400, {"ok": False, "error": "Nama pembuat kosong."})
             if req_code and len(req_code) < 3:
                 return self.send_json(400, {"ok": False, "error": "Kode tantangan minimal 3 karakter."})
@@ -1576,8 +1667,9 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
 
             with LOCK:
                 conn = get_db()
-                u_row = conn.execute("SELECT role, display_name FROM users WHERE username_key = ?", (author_key,)).fetchone()
-                actual_role = u_row["role"] if u_row else ("teacher" if data.get("authorRole") == "teacher" else "student")
+                u_row = resolve_user_row(conn, author_name, req_role_hint, author_acc)
+                author_key = u_row["username_key"] if u_row else (author_acc or author_base)
+                actual_role = u_row["role"] if u_row else ("teacher" if req_role_hint == "teacher" else "student")
                 disp_name = u_row["display_name"] if u_row else author_name
                 in_bank = 1 if (actual_role == "teacher" and want_bank) else 0
 
@@ -1634,8 +1726,11 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
 
         if parsed.path == "/api/custom_quizzes/delete":
             qc = clean_room_code(data.get("quizCode", ""))
-            req_name = str(data.get("name", "")).strip().lower()
-            if not qc or not req_name:
+            req_raw_name = str(data.get("name", "")).strip()
+            req_base = req_raw_name.lower()
+            req_acc = str(data.get("accountKey", "")).strip().lower()
+            req_role_hint = str(data.get("role", "")).strip()
+            if not qc or (not req_base and not req_acc):
                 return self.send_json(400, {"ok": False, "error": "Data penghapusan tidak lengkap."})
             with LOCK:
                 conn = get_db()
@@ -1643,9 +1738,10 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                 if not row:
                     conn.close()
                     return self.send_json(404, {"ok": False, "error": "Kuis tidak ditemukan."})
-                u_row = conn.execute("SELECT role FROM users WHERE username_key = ?", (req_name,)).fetchone()
-                is_teacher = (u_row and u_row["role"] == "teacher") or data.get("role") == "teacher"
-                if row["author_key"] != req_name and not is_teacher:
+                u_row = resolve_user_row(conn, req_raw_name, req_role_hint, req_acc)
+                req_key = u_row["username_key"] if u_row else (req_acc or req_base)
+                is_teacher = (u_row and u_row["role"] == "teacher") or req_role_hint == "teacher"
+                if row["author_key"] not in (req_key, req_base) and not is_teacher:
                     conn.close()
                     return self.send_json(403, {"ok": False, "error": "Hanya pembuat atau Guru yang dapat menghapus tantangan ini."})
                 with conn:
@@ -1655,16 +1751,17 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
 
         if parsed.path == "/api/user/join_class":
             name = str(data.get("name", "")).strip()
+            acc_key = str(data.get("accountKey", "")).strip().lower()
             cc = clean_room_code(data.get("classCode", ""))
-            key = name.lower()
-            if not key:
+            if not acc_key and not name:
                 return self.send_json(400, {"ok": False, "error": "Nama akun tidak ditemukan."})
             with LOCK:
                 conn = get_db()
-                row = conn.execute("SELECT * FROM users WHERE username_key = ?", (key,)).fetchone()
+                row = resolve_user_row(conn, name, "student", acc_key) or resolve_user_row(conn, name, "", acc_key)
                 if not row:
                     conn.close()
                     return self.send_json(404, {"ok": False, "error": "Akun tidak ditemukan."})
+                user_key = row["username_key"]
                 if cc:
                     if not find_teacher_by_class_code(conn, cc):
                         conn.close()
@@ -1675,24 +1772,25 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                     prog = {}
                 prog["classCode"] = cc
                 with conn:
-                    conn.execute("UPDATE users SET class_code = ?, progress_json = ? WHERE username_key = ?", (cc, json.dumps(prog), key))
+                    conn.execute("UPDATE users SET class_code = ?, progress_json = ? WHERE username_key = ?", (cc, json.dumps(prog), user_key))
                 conn.close()
             return self.send_json(200, {"ok": True, "classCode": cc})
 
         if parsed.path == "/api/teacher/classes":
             name = str(data.get("name", "")).strip()
-            key = name.lower()
+            acc_key = str(data.get("accountKey", "")).strip().lower()
             action = str(data.get("action", "")).strip()
             cc = clean_room_code(data.get("classCode", ""))
             lbl = str(data.get("label", "")).strip()[:24]
-            if not key:
+            if not acc_key and not name:
                 return self.send_json(400, {"ok": False, "error": "Nama akun guru tidak ditemukan."})
             with LOCK:
                 conn = get_db()
-                row = conn.execute("SELECT * FROM users WHERE username_key = ?", (key,)).fetchone()
+                row = resolve_user_row(conn, name, "teacher", acc_key)
                 if not row or row["role"] != "teacher":
                     conn.close()
                     return self.send_json(403, {"ok": False, "error": "Khusus akun Guru."})
+                user_key = row["username_key"]
                 try:
                     prog = json.loads(row["progress_json"] or "{}")
                 except Exception:
@@ -1743,7 +1841,7 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                 with conn:
                     conn.execute(
                         "UPDATE users SET class_code = ?, progress_json = ? WHERE username_key = ?",
-                        (active_cc, json.dumps(prog), key),
+                        (active_cc, json.dumps(prog), user_key),
                     )
                 conn.close()
             return self.send_json(200, {"ok": True, "classCode": active_cc, "classCodes": entries})
@@ -1751,7 +1849,8 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/user/delete":
             target_key = str(data.get("targetKey", "")).strip().lower()
             req_name = str(data.get("requesterName", "")).strip()
-            req_key = req_name.lower()
+            req_acc = str(data.get("requesterKey", "")).strip().lower()
+            req_key = req_acc or req_name.lower()
             req_role = str(data.get("requesterRole", "student")).strip().lower()
             req_pin = str(data.get("requesterPin", "")).strip()
             req_cc = clean_room_code(data.get("requesterClassCode", ""))
@@ -1759,16 +1858,20 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                 return self.send_json(400, {"ok": False, "error": "Data akun tidak lengkap."})
             with LOCK:
                 conn = get_db()
+                req_resolved = resolve_user_row(conn, req_name, req_role, req_acc)
                 t_row = conn.execute("SELECT * FROM users WHERE username_key = ?", (target_key,)).fetchone()
+                if not t_row and target_key == req_key and req_resolved:
+                    t_row = req_resolved
+                    target_key = t_row["username_key"]
                 if not t_row:
                     conn.close()
                     return self.send_json(404, {"ok": False, "error": "Akun tidak ditemukan."})
-                if target_key == req_key:
+                if target_key == req_key or (req_resolved and req_resolved["username_key"] == target_key):
                     if t_row["pin_hash"] != hash_pin(req_pin):
                         conn.close()
                         return self.send_json(403, {"ok": False, "error": "PIN / Password konfirmasi salah."})
                 elif req_role == "teacher":
-                    u_row = conn.execute("SELECT role, class_code, progress_json FROM users WHERE username_key = ?", (req_key,)).fetchone()
+                    u_row = resolve_user_row(conn, req_name, "teacher", req_acc)
                     if not u_row or u_row["role"] != "teacher":
                         conn.close()
                         return self.send_json(403, {"ok": False, "error": "Akses ditolak."})
@@ -1785,34 +1888,43 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                 else:
                     conn.close()
                     return self.send_json(403, {"ok": False, "error": "Tidak diizinkan menghapus akun lain."})
+                t_role = "teacher" if t_row["role"] == "teacher" else "student"
+                t_base = str(t_row["display_name"] or target_key).strip().lower()
                 with conn:
                     conn.execute("DELETE FROM users WHERE username_key = ?", (target_key,))
                 ONLINE_HEARTBEAT.pop(target_key, None)
                 for rm in WORLD_ROOMS.values():
                     rm["players"].pop(target_key, None)
+                    p = rm["players"].get(t_base)
+                    if p and (("teacher" if p.get("role") == "teacher" else "student") == t_role):
+                        rm["players"].pop(t_base, None)
                 conn.close()
             return self.send_json(200, {"ok": True})
 
         if parsed.path == "/api/presence":
             name = str(data.get("name", "")).strip()
-            key = name.lower()
-            if not key:
+            acc_key = str(data.get("accountKey", "")).strip().lower()
+            p_role = str(data.get("role", "")).strip().lower()
+            if not acc_key and not name:
                 return self.send_json(400, {"ok": False, "error": "Nama kosong."})
             online = bool(data.get("online", True))
             activity = str(data.get("activity", "")).strip()[:60]
             with LOCK:
-                if online:
-                    ONLINE_HEARTBEAT[key] = time.time()
-                    if activity:
-                        conn = get_db()
-                        with conn:
-                            conn.execute(
-                                "UPDATE users SET last_activity = ?, updated_at = ? WHERE username_key = ?",
-                                (activity, int(time.time()), key),
-                            )
-                        conn.close()
-                else:
-                    ONLINE_HEARTBEAT.pop(key, None)
+                conn = get_db()
+                u_row = resolve_user_row(conn, name, p_role if p_role in ("teacher", "student") else "", acc_key)
+                key = u_row["username_key"] if u_row else acc_key
+                if key:
+                    if online:
+                        ONLINE_HEARTBEAT[key] = time.time()
+                        if activity and u_row:
+                            with conn:
+                                conn.execute(
+                                    "UPDATE users SET last_activity = ?, updated_at = ? WHERE username_key = ?",
+                                    (activity, int(time.time()), key),
+                                )
+                    else:
+                        ONLINE_HEARTBEAT.pop(key, None)
+                conn.close()
             return self.send_json(200, {"ok": True})
 
         if parsed.path == "/api/world/delete_room":
@@ -1860,10 +1972,7 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
             with LOCK:
                 conn = get_db()
                 u_rows = conn.execute("SELECT * FROM users ORDER BY updated_at DESC").fetchall()
-                online_keys = set()
-                for rm in WORLD_ROOMS.values():
-                    prune_room(rm)
-                    online_keys.update(rm["players"].keys())
+                online_acc, online_pairs = collect_room_online_markers()
                 now_hb = time.time()
                 users_out = []
                 for r in u_rows:
@@ -1872,7 +1981,7 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                     except Exception:
                         prog = {}
                     uk = r["username_key"]
-                    is_online = (uk in online_keys) or ((now_hb - ONLINE_HEARTBEAT.get(uk, 0)) <= 90)
+                    is_online = is_user_online_in_rooms(uk, r["display_name"], r["role"], online_acc, online_pairs) or ((now_hb - ONLINE_HEARTBEAT.get(uk, 0)) <= 90)
                     users_out.append({
                         "usernameKey": uk,
                         "name": r["display_name"],
@@ -1926,11 +2035,17 @@ class MathQuestHandler(SimpleHTTPRequestHandler):
                 return self.send_json(400, {"ok": False, "error": "Target kosong."})
             with LOCK:
                 conn = get_db()
+                t_row = conn.execute("SELECT role, display_name FROM users WHERE username_key = ?", (target_key,)).fetchone()
                 with conn:
                     conn.execute("DELETE FROM users WHERE username_key = ?", (target_key,))
                 ONLINE_HEARTBEAT.pop(target_key, None)
+                t_role = "teacher" if (t_row and t_row["role"] == "teacher") else "student"
+                t_base = str((t_row and t_row["display_name"]) or target_key).strip().lower()
                 for rm in WORLD_ROOMS.values():
                     rm["players"].pop(target_key, None)
+                    p = rm["players"].get(t_base)
+                    if p and (("teacher" if p.get("role") == "teacher" else "student") == t_role):
+                        rm["players"].pop(t_base, None)
                 conn.close()
             return self.send_json(200, {"ok": True})
 

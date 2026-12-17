@@ -1352,6 +1352,7 @@ async function submitBuilderQuiz() {
     topic: builderDraft.topic,
     quizCode: (builderDraft.quizCode || '').trim().toUpperCase(),
     authorName: state.name,
+    authorKey: state.accountKey || '',
     authorRole: state.role,
     classCode: state.classCode || '',
     inClassBank: state.role === 'teacher' && !!builderDraft.inClassBank,
@@ -1478,7 +1479,7 @@ async function nextCustomQuizQuestion() {
 
 async function deleteCustomQuiz(code) {
   try {
-    const d = await mqApi.deleteCustomQuiz({ quizCode: code, name: state.name, role: state.role });
+    const d = await mqApi.deleteCustomQuiz({ quizCode: code, name: state.name, role: state.role, accountKey: state.accountKey || '' });
     if (!d || !d.ok) builderError = (d && d.error) || 'Gagal menghapus.';
   } catch {
     const local = JSON.parse(localStorage.getItem('mq_offline_quizzes') || '[]').filter(x => x.quizCode !== code);

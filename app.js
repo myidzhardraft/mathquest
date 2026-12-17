@@ -254,6 +254,7 @@ class ExpeditionState {
   defaults() {
     return {
       name: '',
+      accountKey: '',
       role: 'student',
       classCode: '',
       classCodes: [],
@@ -333,7 +334,7 @@ class ExpeditionState {
     if (this.name) {
       try {
         const users = JSON.parse(localStorage.getItem('mq_offline_users') || '{}');
-        const key = this.name.toLowerCase();
+        const key = this.accountKey || this.name.toLowerCase();
         if (users[key]) {
           users[key].progress = snap;
           users[key].updatedAt = Math.floor(Date.now() / 1000);
@@ -347,7 +348,7 @@ class ExpeditionState {
     if (!this.name) return;
     const label = activityLabel || pageLabel(currentPage);
     const rc = typeof worldState !== 'undefined' ? worldState.roomCode : '';
-    mqApi.saveProgress({ name: this.name, progress: this.snapshot(), activity: label, roomCode: rc }).catch(() => {});
+    mqApi.saveProgress({ name: this.name, accountKey: this.accountKey || '', progress: this.snapshot(), activity: label, roomCode: rc }).catch(() => {});
   }
   addCoins(n) { this.coins += n; this.save(); }
   markLabVisited(id) {
@@ -778,7 +779,7 @@ function sendPresenceHeartbeat(force = false, explicitActivity = '') {
   if (!force && now - lastPresenceSentMs < 15000) return;
   lastPresenceSentMs = now;
   const act = explicitActivity || pageLabel(currentPage);
-  mqApi.pingPresence?.({ name: state.name, activity: act, online: true }).catch(() => {});
+  mqApi.pingPresence?.({ name: state.name, accountKey: state.accountKey || '', role: state.role || '', activity: act, online: true }).catch(() => {});
 }
 
 function startPresenceLoop() {
@@ -1220,6 +1221,7 @@ async function performAuth(role, mode, name, pin, teacherCode, classCode, onErr)
     const data = await mqApi.auth({ mode, name, pin, role, teacherCode, classCode: ccClean, avatar: state.avatar });
     if (!data || !data.ok) return onErr((data && data.error) || 'Gagal masuk. Periksa data kembali.');
     state.applyProgress(data.user.progress);
+    state.accountKey = data.user.accountKey || data.user.usernameKey || '';
     state.name = data.user.name;
     state.role = data.user.role;
     state.classCode = data.user.classCode || (data.user.progress && data.user.progress.classCode) || '';
@@ -1233,24 +1235,49 @@ async function performAuth(role, mode, name, pin, teacherCode, classCode, onErr)
       return onErr('Kode Akses Guru salah! Hubungi Developer/Admin untuk kode aktif terbaru.');
     }
     const users = JSON.parse(localStorage.getItem('mq_offline_users') || '{}');
-    const key = name.toLowerCase();
+    const baseKey = name.toLowerCase();
+    const targetRole = role === 'teacher' ? 'teacher' : 'student';
+    const roleCands = targetRole === 'teacher'
+      ? [`guru__${baseKey}`, baseKey, `siswa__${baseKey}`]
+      : [`siswa__${baseKey}`, baseKey, `guru__${baseKey}`];
+    const matchedKey = roleCands.find(k => {
+      const rec = users[k];
+      if (!rec) return false;
+      const recRole = (rec.progress && rec.progress.role) === 'teacher' ? 'teacher' : 'student';
+      return recRole === targetRole;
+    });
     if (mode === 'register') {
-      if (users[key]) return onErr('Nama sudah terdaftar di browser ini. Pilih tab Masuk.');
+      if (matchedKey) {
+        return onErr(targetRole === 'teacher'
+          ? 'Akun Guru dengan nama ini sudah terdaftar di browser ini. Pilih Masuk Guru.'
+          : 'Akun Siswa dengan nama ini sudah terdaftar di browser ini. Pilih tab Masuk.');
+      }
+      const prefKeys = targetRole === 'teacher'
+        ? [`guru__${baseKey}`, baseKey, `guru2__${baseKey}`]
+        : [baseKey, `siswa__${baseKey}`, `siswa2__${baseKey}`];
+      const storeKey = prefKeys.find(k => !users[k]) || `${targetRole}_${Date.now()}_${baseKey}`;
       const fresh = state.defaults();
+      fresh.accountKey = storeKey;
       fresh.name = name;
-      fresh.role = role;
-      fresh.classCode = ccClean || (role === 'teacher' ? `KLS-${Math.floor(100 + Math.random() * 900)}` : '');
-      fresh.classCodes = (role === 'teacher' && fresh.classCode) ? [{ code: fresh.classCode, label: 'Kelas Utama' }] : [];
+      fresh.role = targetRole;
+      fresh.classCode = ccClean || (targetRole === 'teacher' ? `KLS-${Math.floor(100 + Math.random() * 900)}` : '');
+      fresh.classCodes = (targetRole === 'teacher' && fresh.classCode) ? [{ code: fresh.classCode, label: 'Kelas Utama' }] : [];
       fresh.avatar = state.avatar;
-      users[key] = { pin, progress: fresh, updatedAt: Math.floor(Date.now() / 1000) };
+      users[storeKey] = { pin, progress: fresh, updatedAt: Math.floor(Date.now() / 1000) };
       localStorage.setItem('mq_offline_users', JSON.stringify(users));
       state.applyProgress(fresh);
+      state.accountKey = storeKey;
     } else {
-      const rec = users[key];
-      if (!rec) return onErr('Akun belum terdaftar. Pilih "Daftar" dulu.');
+      const rec = matchedKey ? users[matchedKey] : null;
+      if (!rec) {
+        return onErr(targetRole === 'teacher'
+          ? "Akun Guru belum terdaftar di browser ini. Pilih 'Daftar Guru' terlebih dahulu."
+          : "Akun Siswa belum terdaftar di browser ini. Pilih 'Daftar' dulu.");
+      }
       if (rec.pin !== pin) return onErr('PIN / Password salah.');
       state.applyProgress(rec.progress);
-      state.role = role === 'teacher' ? 'teacher' : (rec.progress.role || 'student');
+      state.accountKey = matchedKey;
+      state.role = (rec.progress && rec.progress.role) === 'teacher' ? 'teacher' : 'student';
       if (ccClean) state.classCode = ccClean;
       else if (state.role === 'teacher' && !state.classCode) state.classCode = `KLS-${Math.floor(100 + Math.random() * 900)}`;
       if (state.role === 'teacher' && state.classCode) state.classCodes = state.getClassEntries();
@@ -1312,7 +1339,7 @@ function doLogout() {
     mqApi.worldLeave({ name: leavingName, roomCode: rc }).catch(() => {});
   }
   if (leavingName) {
-    mqApi.pingPresence?.({ name: leavingName, activity: 'Offline', online: false }).catch(() => {});
+    mqApi.pingPresence?.({ name: leavingName, accountKey: state.accountKey || '', role: state.role || '', activity: 'Offline', online: false }).catch(() => {});
   }
   if (typeof broadcastWorldLeave === 'function') broadcastWorldLeave();
   if (typeof worldState !== 'undefined') { worldState.joined = false; worldState.roomCode = ''; }
@@ -1634,7 +1661,7 @@ async function selectTeacherClass(code) {
   state.classCode = cc;
   state.saveLocalOnly();
   try {
-    const res = await mqApi.teacherManageClass({ action: 'select', name: state.name, classCode: cc });
+    const res = await mqApi.teacherManageClass({ action: 'select', name: state.name, accountKey: state.accountKey || '', classCode: cc });
     if (res && res.ok && Array.isArray(res.classCodes)) {
       state.classCodes = res.classCodes;
       state.saveLocalOnly();
@@ -1718,7 +1745,7 @@ async function submitTeacherClassAdd() {
     return;
   }
   try {
-    const res = await mqApi.teacherManageClass({ action: 'add', name: state.name, classCode, label });
+    const res = await mqApi.teacherManageClass({ action: 'add', name: state.name, accountKey: state.accountKey || '', classCode, label });
     if (!res || !res.ok) {
       renderManageClassesContent((res && res.error) || 'Gagal membuat kelas baru.');
       return;
@@ -1752,7 +1779,7 @@ async function deleteTeacherClass(code, confirmed = false) {
   }
   classConfirmDeleteCode = '';
   try {
-    const res = await mqApi.teacherManageClass({ action: 'delete', name: state.name, classCode: code });
+    const res = await mqApi.teacherManageClass({ action: 'delete', name: state.name, accountKey: state.accountKey || '', classCode: code });
     if (!res || !res.ok) {
       renderManageClassesContent((res && res.error) || 'Gagal menghapus kelas.');
       return;
@@ -1973,6 +2000,7 @@ async function teacherDeleteStudent(usernameKey, confirmed = false) {
     await mqApi.deleteUser({
       targetKey: usernameKey,
       requesterName: state.name,
+      requesterKey: state.accountKey || '',
       requesterRole: 'teacher',
       requesterClassCode: state.classCode || ''
     });
@@ -2133,7 +2161,7 @@ async function submitJoinClass() {
   const cc = ($('#joinClassInput')?.value || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12);
   const errEl = $('#joinClassErr');
   try {
-    const res = await mqApi.joinClass({ name: state.name, classCode: cc });
+    const res = await mqApi.joinClass({ name: state.name, accountKey: state.accountKey || '', classCode: cc });
     if (!res || !res.ok) {
       if (errEl) errEl.textContent = (res && res.error) || 'Gagal mengganti kelas.';
       return;
@@ -2182,11 +2210,12 @@ async function submitDeleteMyAccount() {
     if (errEl) errEl.textContent = 'Masukkan PIN Anda (minimal 4 karakter).';
     return;
   }
-  const key = state.name.toLowerCase();
+  const key = state.accountKey || state.name.toLowerCase();
   try {
     const res = await mqApi.deleteUser({
       targetKey: key,
       requesterName: state.name,
+      requesterKey: key,
       requesterRole: state.role,
       requesterPin: pin
     });
@@ -3691,7 +3720,8 @@ async function renderLeaderboard() {
                 if (!r) return '<div></div>';
                 const rm = rankMeta[i];
                 const pet = petIconOf(r.equipped);
-                const isMe = r.usernameKey === state.name.toLowerCase();
+                const myKey = state.accountKey || state.name.toLowerCase();
+                const isMe = state.role !== 'teacher' && r.usernameKey === myKey;
                 return `
                   <div class="podium-col ${rm.cls}">
                     <div style="position:relative;display:inline-block">
@@ -3716,7 +3746,8 @@ async function renderLeaderboard() {
             </thead>
             <tbody>
               ${rows.map((r, idx) => {
-                const isMe = r.usernameKey === state.name.toLowerCase();
+                const myKey = state.accountKey || state.name.toLowerCase();
+                const isMe = state.role !== 'teacher' && r.usernameKey === myKey;
                 const pet = petIconOf(r.equipped);
                 const hat = r.equipped?.hat ? '🤠' : '';
                 return `
@@ -3802,6 +3833,7 @@ async function sendGlobalChatMessage() {
   try {
     const d = await mqApi.globalChatSend({
       name: state.name,
+      accountKey: state.accountKey || '',
       role: state.role,
       avatar: state.avatar,
       photoUrl: state.photoUrl || '',
@@ -3825,6 +3857,7 @@ async function deleteGlobalChatMessage(msgId) {
     const d = await mqApi.globalChatDelete({
       msgId,
       requesterName: state.name || 'Developer',
+      requesterKey: state.accountKey || '',
       requesterRole: state.role,
       adminCode: adminSession.verified ? adminSession.code : ''
     });
@@ -3836,7 +3869,8 @@ async function deleteGlobalChatMessage(msgId) {
 }
 
 function renderGlobalChatPage() {
-  const myKey = String(state.name || '').trim().toLowerCase();
+  const myKey = String(state.accountKey || state.name || '').trim().toLowerCase();
+  const myBaseKey = String(state.name || '').trim().toLowerCase();
   const canModerate = state.role === 'teacher' || adminSession.verified;
   const formatRankTag = msg => {
     if (msg.role === 'teacher') return '<span class="gchat-rank-tag teacher">👑 Guru</span>';
@@ -3871,7 +3905,7 @@ function renderGlobalChatPage() {
             ? '<p style="text-align:center;color:var(--ink-soft);padding:20px">Memuat obrolan global…</p>'
             : (globalChatMessages.length
               ? globalChatMessages.map(m => {
-                  const isMine = m.key === myKey;
+                  const isMine = (m.key === myKey) || (m.key === myBaseKey && m.role === state.role);
                   const cls = m.role === 'teacher' ? 'teacher' : (isMine ? 'mine' : '');
                   return `
                     <div class="gchat-item ${cls}">
@@ -4825,11 +4859,11 @@ window.addEventListener('pagehide', () => {
   if (!state.name) return;
   try {
     if (window.mqApi?.isFirebaseReady?.()) {
-      window.mqApi.pingPresence?.({ name: state.name, online: false, page: '' });
+      window.mqApi.pingPresence?.({ name: state.name, accountKey: state.accountKey || '', role: state.role || '', online: false, page: '' });
     } else if (navigator.sendBeacon) {
       navigator.sendBeacon(
         '/api/presence',
-        new Blob([JSON.stringify({ name: state.name, online: false, page: '' })], { type: 'application/json' })
+        new Blob([JSON.stringify({ name: state.name, accountKey: state.accountKey || '', role: state.role || '', online: false, page: '' })], { type: 'application/json' })
       );
     }
   } catch {}
