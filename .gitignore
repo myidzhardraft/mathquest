@@ -1,0 +1,8 @@
+# Python cache & local runtime SQLite database
+__pycache__/
+*.py[cod]
+mathquest.db
+
+# OS / editor metadata
+.DS_Store
+Thumbs.db

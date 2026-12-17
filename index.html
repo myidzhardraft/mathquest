@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b354d">
+  <meta name="description" content="MathQuest: Ekspedisi Kerajaan Angka — Multimedia interaktif matematika dengan Opening Animasi AI Koboi, 9 Lab Alat Peraga, Peta Misi, Ular Tangga, Arena Duel, Open World Kuis, Escape Room, Simulasi Pasar & Pembuat Kuis Kustom.">
+  <title>MathQuest: Ekspedisi Kerajaan Angka</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&family=Lilita+One&display=swap">
+  <link rel="stylesheet" href="style.css?v=47">
+</head>
+<body data-scene="ocean">
+  <!-- Full-Screen AI Illustrated Scene Backdrop -->
+  <div id="backdrop" aria-hidden="true">
+    <div id="particles"></div>
+  </div>
+
+  <!-- Splash Preloader -->
+  <div id="loader" role="status" aria-live="polite">
+    <div class="load-box">
+      <img class="load-portrait" src="assets/explorer-hero.jpg" alt="Penjelajah">
+      <div class="gh load-title">MathQuest</div>
+      <div class="load-sub">Memuat Dunia Kerajaan &amp; Aset Ilustrasi AI…</div>
+      <div class="load-bar"><i id="loadBar"></i></div>
+      <span id="loadPct" class="tnum load-pct">0%</span>
+    </div>
+  </div>
+
+  <!-- Video Opening Petualangan Sinematik (diputar dari tombol Panduan ?) -->
+  <section id="intro3d" hidden aria-label="Video Opening Petualangan Koboi">
+    <video id="introVideo" src="assets/opening.mp4" poster="assets/bg-ocean.jpg" playsinline preload="none"></video>
+    <div class="intro3d-hud">
+      <div class="intro3d-top">
+        <span class="gh" id="introActBadge" style="font-size:clamp(1.2rem,3vw,1.85rem)">KISAH PETUALANGAN ANGKA</span>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;pointer-events:auto">
+          <button class="gbtn gbtn-green gbtn-sm" id="unmuteVideoBtn" hidden onclick="unmuteIntroVideo()">🔊 Aktifkan Suara</button>
+          <button class="gbtn gbtn-gold gbtn-sm" id="skipIntroBtn" onclick="closeOpening3D()">✕ Tutup Video</button>
+        </div>
+      </div>
+      <div style="display:grid;gap:8px;max-width:680px;width:100%;margin:0 auto">
+        <div id="introBufNote" class="intro-buf-pill" hidden>⏳ Menyesuaikan pemuatan video dengan kecepatan internet… Klik <b>Lewati →</b> kapan saja.</div>
+        <div class="intro-prog-track" style="width:100%">
+          <i id="introProgFill"></i>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main App -->
+  <main id="app"></main>
+
+  <!-- FX Layer -->
+  <div id="fx-layer" aria-hidden="true"></div>
+
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+  <script src="firebase-config.js?v=47"></script>
+  <script src="firebase-sync.js?v=47"></script>
+  <script src="data.js?v=47"></script>
+  <script src="opening3d.js?v=47"></script>
+  <script src="games.js?v=47"></script>
+  <script src="modes.js?v=47"></script>
+  <script src="app.js?v=47"></script>
+</body>
+</html>
