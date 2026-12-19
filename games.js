@@ -601,14 +601,14 @@ function finishSnakesWin(who) {
   const isP1 = who === 'player';
   ss.winner = who;
   if (isP1) {
-    ss.log = `🎉 ${esc(state.name)} mencapai Petak ${maxTile} dan MENANG! (+150 Koin)`;
+    ss.log = `🎉 ${esc(state.name)} mencapai Petak ${maxTile} dan MENANG! (+60 Koin)`;
     state.recordModePlay('snakesWins');
-    state.addCoins(150);
+    state.addCoins(60);
     audio.play('victory');
     createConfetti(42);
   } else if (ss.mode === 'pvp2') {
-    ss.log = `🏆 ${esc(snakesActorLabel('bot'))} mencapai Petak ${maxTile} lebih dulu & MENANG! (+30 Koin partisipasi untuk ${esc(state.name)})`;
-    state.addCoins(30);
+    ss.log = `🏆 ${esc(snakesActorLabel('bot'))} mencapai Petak ${maxTile} lebih dulu & MENANG! (+15 Koin partisipasi untuk ${esc(state.name)})`;
+    state.addCoins(15);
     audio.play('victory');
     createConfetti(36);
   } else {
@@ -629,9 +629,9 @@ function resolveSnakesLanding(who, target, roll, runId) {
   if (target === maxTile) return finishSnakesWin(who);
 
   if (cfg.treasures.includes(target)) {
-    if (who === 'player') state.addCoins(25);
+    if (who === 'player') state.addCoins(10);
     audio.play('coin');
-    ss.log = `🎲 ${esc(actor)} lempar ${roll} → Petak Harta Karun ${target}${who === 'player' ? ' (+25 Koin)' : ''}!`;
+    ss.log = `🎲 ${esc(actor)} lempar ${roll} → Petak Harta Karun ${target}${who === 'player' ? ' (+10 Koin)' : ''}!`;
   } else {
     ss.log = `🎲 ${esc(actor)} lempar ${roll} → tiba di Petak ${target}.`;
   }
@@ -776,7 +776,7 @@ function submitSnakesDuelAnswer(idx) {
   const bDmg = ok ? 0 : 10;
   const selfStep = ok ? (winMove ? 3 : 2) : -2;
   const oppStep = ok ? (winMove ? -3 : -1) : 0;
-  const coinsWon = ok && fighterWho === 'player' ? (winMove ? 35 : 25) : 0;
+  const coinsWon = ok && fighterWho === 'player' ? (winMove ? 15 : 12) : 0;
   if (coinsWon > 0) state.addCoins(coinsWon);
 
   ch.phase = 'clash';
@@ -835,11 +835,11 @@ function answerSnakesChallenge(idx) {
     if (ch.type === 'ladder') {
       if (who === 'player') ss.playerPos = ch.to;
       else ss.botPos = ch.to;
-      if (who === 'player') state.addCoins(30);
-      ss.log = `✅ Benar! ${esc(actor)} memanjat tangga ke Petak ${ch.to}!${who === 'player' ? ' (+30 Koin)' : ''}`;
+      if (who === 'player') state.addCoins(10);
+      ss.log = `✅ Benar! ${esc(actor)} memanjat tangga ke Petak ${ch.to}!${who === 'player' ? ' (+10 Koin)' : ''}`;
     } else {
-      if (who === 'player') state.addCoins(20);
-      ss.log = `✅ Tangkisan sukses! ${esc(actor)} tetap aman di Petak ${ch.from}!${who === 'player' ? ' (+20 Koin)' : ''}`;
+      if (who === 'player') state.addCoins(8);
+      ss.log = `✅ Tangkisan sukses! ${esc(actor)} tetap aman di Petak ${ch.from}!${who === 'player' ? ' (+8 Koin)' : ''}`;
     }
   } else {
     audio.play('wrong');
@@ -927,7 +927,7 @@ function applySnakesPvpSnapshot(md, forceRender = false) {
   if (md.lastTreasure && md.lastTreasure.seq > snakesPvp.lastTreasureSeq) {
     snakesPvp.lastTreasureSeq = md.lastTreasure.seq;
     if (md.lastTreasure.slot === mySlot) {
-      state.addCoins(25);
+      state.addCoins(10);
       state.save();
       audio.play('coin');
     }
@@ -942,7 +942,7 @@ function applySnakesPvpSnapshot(md, forceRender = false) {
     const myMove = amP1 ? lc.p1Move : lc.p2Move;
     const oppMove = amP1 ? lc.p2Move : lc.p1Move;
     if (lc.winnerSlot === mySlot) {
-      state.addCoins(35);
+      state.addCoins(15);
       state.save();
       createConfetti(18);
     }
@@ -964,11 +964,11 @@ function applySnakesPvpSnapshot(md, forceRender = false) {
     snakesPvp.rewardedId = md.id;
     if (md.winner === myKey) {
       state.recordModePlay('snakesWins');
-      state.addCoins(150);
+      state.addCoins(60);
       audio.play('victory');
       createConfetti(42);
     } else {
-      state.addCoins(30);
+      state.addCoins(15);
       audio.play('coin');
     }
     state.save('Ular Tangga 1v1');
@@ -1138,7 +1138,7 @@ async function answerSnakesPvpChallenge(idx) {
   state.recordTopicAnswer(pe.q?.topic, ok);
   if (ok) {
     state.totalCorrect++;
-    state.addCoins(pe.type === 'ladder' ? 30 : 20);
+    state.addCoins(pe.type === 'ladder' ? 10 : 8);
     audio.play('correct');
     createConfetti(18);
   } else {
@@ -1625,7 +1625,7 @@ async function refreshPvpState(explicitCode = '') {
 
     if (pvpState.myDuel?.status === 'done' && pvpState.myDuel.winner === state.name.toLowerCase() && pvpState.rewardedId !== pvpState.myDuel.id) {
       pvpState.rewardedId = pvpState.myDuel.id;
-      state.addCoins(50);
+      state.addCoins(40);
       createConfetti(32);
       audio.play('victory');
     }
@@ -1775,7 +1775,7 @@ function renderDuel() {
                 <li>Kedua siswa masuk ke <b>Kode Room</b> yang sama.</li>
                 <li>Setiap ronde (5 ronde cepat), pilih jurus lalu jawab soal matematika yang sama secara bersamaan!</li>
                 <li>Jika jawabanmu <b>BENAR</b>, serangan jurusmu langsung menghantam lawan (menang jurus = 10 dmg).</li>
-                <li>Pemenang Duel mendapat bonus <b>+50 Koin</b> &amp; panggung clash animasi langsung!</li>
+                <li>Pemenang Duel mendapat bonus <b>+40 Koin</b> &amp; panggung clash animasi langsung!</li>
               </ul>
             </div>
           </div>
@@ -2026,7 +2026,7 @@ function renderPvpDuelArena(md) {
     bodyHtml = `
       <div style="text-align:center;display:grid;gap:12px">
         <h2 class="gh wood" style="font-size:2rem">${draw ? '🤝 SERI SENGIT!' : (won ? '🏆 KAMU MENANG DUEL 1v1!' : '🛡️ KALAH TIPIS!')}</h2>
-        <p>${won ? 'Hebat! Bonus +50 Koin ditambahkan ke ekspedisimu!' : 'Ayo berlatih di Lab dan tantang temanmu lagi!'}</p>
+        <p>${won ? 'Hebat! Bonus +40 Koin ditambahkan ke ekspedisimu!' : 'Ayo berlatih di Lab dan tantang temanmu lagi!'}</p>
         <button class="gbtn gbtn-gold" onclick="cancelOrLeavePvpDuel()">← Kembali ke Lobi Duel</button>
       </div>`;
   } else if (md.mySubmitted) {
@@ -3388,9 +3388,9 @@ function renderQuizStudentStage() {
   const topicName = QUIZ_TOPIC_LABELS[qz.topic] || 'Kuis Materi Akhir';
 
   if (qz.finished || qz.idx >= total) {
+    const coinBonus = 10 + qz.correctCount * 5;
     if (!qz.savedReward) {
       qz.savedReward = true;
-      const coinBonus = 25 + qz.correctCount * 15;
       state.recordModePlay('owQuiz');
       state.addCoins(coinBonus);
       if (qz.correctCount === total) state.unlockBadge('perfect-mission');
@@ -3409,7 +3409,7 @@ function renderQuizStudentStage() {
         <div class="stat-tiles">
           <div class="stat-tile"><b>${qz.score}</b><span>Total Skor</span></div>
           <div class="stat-tile"><b>${qz.correctCount}/${total} (${acc}%)</b><span>Jawaban Benar</span></div>
-          <div class="stat-tile"><b>+${25 + qz.correctCount * 15}</b><span>Koin Bonus</span></div>
+          <div class="stat-tile"><b>+${coinBonus}</b><span>Koin Bonus</span></div>
         </div>
         ${results.length ? `
           <div style="text-align:left;display:grid;gap:8px;margin-top:4px">

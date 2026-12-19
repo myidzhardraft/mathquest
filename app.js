@@ -1630,13 +1630,13 @@ async function submitTeacherAuth() {
   navigate('lobby');
 }
 
-function doLogout() {
+function doLogout(skipPresence = false) {
   const leavingName = state.name;
   const rc = (typeof worldState !== 'undefined' && worldState.joined) ? worldState.roomCode : '';
   if (leavingName && rc) {
     mqApi.worldLeave({ name: leavingName, roomCode: rc }).catch(() => {});
   }
-  if (leavingName && state.accountKey !== '__dev_sandbox__' && state.role !== 'developer') {
+  if (!skipPresence && leavingName && state.accountKey !== '__dev_sandbox__' && state.role !== 'developer') {
     mqApi.pingPresence?.({ name: leavingName, accountKey: state.accountKey || '', role: state.role || '', activity: 'Offline', online: false }).catch(() => {});
   }
   if (typeof broadcastWorldLeave === 'function') broadcastWorldLeave();
@@ -2733,7 +2733,7 @@ async function submitDeleteMyAccount() {
     localStorage.removeItem('mathquest_session_v3');
   } catch {}
   $('#del-acc-modal')?.remove();
-  doLogout();
+  doLogout(true);
 }
 
 function exportStudentsCSV() {
@@ -3921,7 +3921,7 @@ function renderPlay() {
 
         <div class="panel" style="display:grid;gap:12px">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-            <b style="color:#543211">${ps.mode === 'mission' ? `Soal ${ps.idx + 1} dari 5` : `Soal #${ps.answeredCount + 1}`}</b>
+            <b style="color:#543211">${ps.mode === 'mission' ? `Soal ${ps.idx + 1} dari 5` : `Soal #${ps.answeredCount + 1}`} <span style="font-size:0.84rem;color:#9a5b13;font-weight:700">· 🪙 +${ps.coinsEarned}${ps.mode === 'practice' ? '/16' : ''}</span></b>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <button class="gbtn gbtn-sm gbtn-wood" onclick="openCalcModal()">🧮 Kalkulator</button>
               <button class="gbtn gbtn-sm gbtn-wood" onclick="openScratchpadModal('${esc(isl.title)}')">✏️ Kertas Hitung</button>
@@ -3981,7 +3981,14 @@ function answerQuestion(idx) {
     state.currentStreak++;
     if (state.currentStreak > state.bestStreak) state.bestStreak = state.currentStreak;
     playState.guardianHP = Math.max(0, playState.guardianHP - 1);
-    playState.coinsEarned += 40 + (playState.streak >= 3 ? 20 : 0);
+    const stageCoin = playState.stage >= 5 ? 8 : (playState.stage >= 3 ? 6 : 5);
+    if (playState.mode === 'practice') {
+      playState.coinsEarned = Math.min(16, playState.coinsEarned + 2);
+    } else if (playState.mode === 'blitz') {
+      playState.coinsEarned += 4 + (playState.streak >= 3 ? 2 : 0);
+    } else {
+      playState.coinsEarned += stageCoin + (playState.streak >= 3 ? 2 : 0);
+    }
     audio.play('correct');
     createConfetti(16);
     if (state.totalCorrect === 1) state.unlockBadge('first-step');
@@ -4016,12 +4023,15 @@ function finishPlay() {
   const ps = playState;
   const total = Math.max(1, ps.reviewLog.length);
   const score = ps.score;
-  let passed = true, stars = 0;
+  let passed = true, stars = 0, clearBonus = 0, perfectBonus = 0;
 
   if (ps.mode === 'mission') {
     passed = score >= 3;
     stars = score === 5 ? 3 : (score === 4 ? 2 : (score === 3 ? 1 : 0));
     if (passed) {
+      const prevStars = state.getStageStars(ps.islandId, ps.stage);
+      clearBonus = prevStars === 0 ? 10 : (prevStars < 3 ? 6 : 4);
+      if (score === 5 && prevStars < 3) perfectBonus = 8;
       state.setStageStars(ps.islandId, ps.stage, stars);
       if (score === 5) state.unlockBadge('perfect-mission');
       if (islands.filter(i => state.getCompletedStages(i.id) > 0).length >= 4) state.unlockBadge('all-islands');
@@ -4032,7 +4042,7 @@ function finishPlay() {
     if (score >= 8) state.unlockBadge('blitz-master');
   }
 
-  const finalCoins = ps.coinsEarned + (passed && state.hasItem('compass-brass') ? 10 : 0);
+  const finalCoins = ps.coinsEarned + clearBonus + perfectBonus + (ps.mode === 'mission' && passed && state.hasItem('compass-brass') ? 10 : 0);
   state.addCoins(finalCoins);
   const review = [...ps.reviewLog];
   playState.active = false;

@@ -534,7 +534,7 @@
         upd.lastActivity = String(activity).slice(0, 60);
         upd.updatedAt = ts;
       }
-      await fbDb.collection('mq_users').doc(key).set(upd, { merge: true }).catch(() => {});
+      await fbDb.collection('mq_users').doc(key).update(upd).catch(() => {});
       return { ok: true };
     },
 
@@ -571,7 +571,7 @@
       if (progress && progress.role === 'teacher' && Array.isArray(progress.classCodes)) {
         upd.ownedClassCodes = normalizeClassEntries(progress, saveCc).map(e => e.code);
       }
-      await fbDb.collection('mq_users').doc(key).set(upd, { merge: true });
+      await fbDb.collection('mq_users').doc(key).update(upd).catch(() => {});
 
       const rc = cleanCode(roomCode);
       const roomPlayerKey = cleanName.toLowerCase();

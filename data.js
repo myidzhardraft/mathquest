@@ -271,22 +271,22 @@ window.GAME_DATA = {
 
   shopItems: [
     { id: 'border-ocean', name: 'Bingkai Samudra Trisula', icon: '🌊', price: 80, type: 'border', slot: 'border', forRole: 'student', borderClass: 'mq-border-ocean', rarity: 'common', description: 'Border Mobile Legends bertaji karang bergerigi, ombak biru & permata trisula!' },
-    { id: 'border-emerald', name: 'Bingkai Teratai Zamrud', icon: '🌿', price: 120, type: 'border', slot: 'border', forRole: 'student', borderClass: 'mq-border-emerald', rarity: 'rare', description: 'Border bunga teratai & sulur daun zamrud berukir emas — tampil anggun di Profil & Chat!' },
-    { id: 'border-sakura', name: 'Bingkai Bunga Sakura', icon: '🌸', price: 150, type: 'border', slot: 'border', forRole: 'student', borderClass: 'mq-border-sakura', rarity: 'rare', description: 'Border kelopak bunga sakura merah muda & ukiran rose-gold bergaya Mobile Legends!' },
-    { id: 'border-flame', name: 'Bingkai Naga Bergerigi', icon: '🔥', price: 180, type: 'border', slot: 'border', forRole: 'student', borderClass: 'mq-border-flame', rarity: 'epic', description: 'Border bilah duri api bergerigi tajam & tanduk naga merah-emas sang juara arena!' },
-    { id: 'border-cosmos', name: 'Bingkai Sayap Galaksi', icon: '🌌', price: 260, type: 'border', slot: 'border', forRole: 'student', borderClass: 'mq-border-cosmos', rarity: 'legendary', description: 'Border bersayap kosmos & bintang kristal legendaris di Profil, Podium & Chat Global!' },
+    { id: 'border-emerald', name: 'Bingkai Teratai Zamrud', icon: '🌿', price: 130, type: 'border', slot: 'border', forRole: 'student', borderClass: 'mq-border-emerald', rarity: 'rare', description: 'Border bunga teratai & sulur daun zamrud berukir emas — tampil anggun di Profil & Chat!' },
+    { id: 'border-sakura', name: 'Bingkai Bunga Sakura', icon: '🌸', price: 160, type: 'border', slot: 'border', forRole: 'student', borderClass: 'mq-border-sakura', rarity: 'rare', description: 'Border kelopak bunga sakura merah muda & ukiran rose-gold bergaya Mobile Legends!' },
+    { id: 'border-flame', name: 'Bingkai Naga Bergerigi', icon: '🔥', price: 220, type: 'border', slot: 'border', forRole: 'student', borderClass: 'mq-border-flame', rarity: 'epic', description: 'Border bilah duri api bergerigi tajam & tanduk naga merah-emas sang juara arena!' },
+    { id: 'border-cosmos', name: 'Bingkai Sayap Galaksi', icon: '🌌', price: 320, type: 'border', slot: 'border', forRole: 'student', borderClass: 'mq-border-cosmos', rarity: 'legendary', description: 'Border bersayap kosmos & bintang kristal legendaris di Profil, Podium & Chat Global!' },
     { id: 'border-guru-royal', name: 'Bingkai Mahkota Pendidik', icon: '👑', price: 0, type: 'border', slot: 'border', forRole: 'teacher', borderClass: 'mq-border-guru-royal', rarity: 'Khusus Guru', description: 'Border eksklusif akun Guru dengan mahkota emas kerajaan, ukiran bergerigi & batu rubi!' },
-    { id: 'border-guru-sage', name: 'Bingkai Astrolab Safir', icon: '📜', price: 100, type: 'border', slot: 'border', forRole: 'teacher', borderClass: 'mq-border-guru-sage', rarity: 'Khusus Guru', description: 'Border roda bergerigi astrolab emas & kelopak bunga iris safir khusus cendekiawan Guru!' },
-    { id: 'border-guru-sovereign', name: 'Bingkai Surya Mahaguru', icon: '☀️', price: 180, type: 'border', slot: 'border', forRole: 'teacher', borderClass: 'mq-border-guru-sovereign', rarity: 'Khusus Guru', description: 'Border tertinggi khusus Guru dengan sinar surya bergerigi, sayap zamrud-emas & diadem!' },
+    { id: 'border-guru-sage', name: 'Bingkai Astrolab Safir', icon: '📜', price: 80, type: 'border', slot: 'border', forRole: 'teacher', borderClass: 'mq-border-guru-sage', rarity: 'Khusus Guru', description: 'Border roda bergerigi astrolab emas & kelopak bunga iris safir khusus cendekiawan Guru!' },
+    { id: 'border-guru-sovereign', name: 'Bingkai Surya Mahaguru', icon: '☀️', price: 150, type: 'border', slot: 'border', forRole: 'teacher', borderClass: 'mq-border-guru-sovereign', rarity: 'Khusus Guru', description: 'Border tertinggi khusus Guru dengan sinar surya bergerigi, sayap zamrud-emas & diadem!' },
     { id: 'compass-brass', name: 'Kompas Kuningan', icon: '🧭', price: 100, type: 'tool', rarity: 'common', description: 'Kompas andalan navigator. Menambah +10 Koin ekstra setiap selesai misi!' },
-    { id: 'spyglass', name: 'Teropong Analisis', icon: '🔭', price: 200, type: 'skill', rarity: 'rare', description: 'Membuka tombol Hapus 2 Jawaban Salah (1x per tantangan).' },
+    { id: 'spyglass', name: 'Teropong Analisis', icon: '🔭', price: 180, type: 'skill', rarity: 'rare', description: 'Membuka tombol Hapus 2 Jawaban Salah (1x per tantangan).' },
     { id: 'lantern-reef', name: 'Lentera Terumbu', icon: '🏮', price: 250, type: 'blitz', rarity: 'rare', description: 'Menambah +15 detik waktu ekstra di Mode Blitz!' },
-    { id: 'journal-gold', name: 'Jurnal Kartografer', icon: '📒', price: 400, type: 'formula', rarity: 'epic', description: 'Membuka tombol Intip Rumus kapan saja saat bertanding.' },
+    { id: 'journal-gold', name: 'Jurnal Kartografer', icon: '📒', price: 380, type: 'formula', rarity: 'epic', description: 'Membuka tombol Intip Rumus kapan saja saat bertanding.' },
     { id: 'hat-gold', name: 'Topi Emas Koboi', icon: '🤠', price: 80, type: 'cosmetic', slot: 'hat', rarity: 'rare', description: 'Mahkota topi koboi emas — dipakai langsung di Open World & Arena Duel!' },
-    { id: 'cape-star', name: 'Jubah Bintang Petualang', icon: '🦸', price: 120, type: 'cosmetic', slot: 'cape', rarity: 'epic', description: 'Jubah biru-emas berkerlap bintang yang berkibar di Open World & Duel!' },
-    { id: 'pet-fox', name: 'Rubah Angka (Pet)', icon: '🦊', price: 150, type: 'pet', slot: 'pet', rarity: 'epic', description: 'Pet pendamping rubah cerdik yang selalu mengikuti langkahmu!' },
-    { id: 'pet-owl', name: 'Burung Hantu Bijak (Pet)', icon: '🦉', price: 180, type: 'pet', slot: 'pet', rarity: 'legendary', description: 'Pet pendamping burung hantu ilmuwan yang melayang di sampingmu!' },
-    { id: 'balloon-sky', name: 'Balon Udara Ekspedisi', icon: '🎈', price: 650, type: 'vehicle', rarity: 'epic', description: 'Balon ekspedisi ikonik yang melayang di Peta Kepulauan!' }
+    { id: 'cape-star', name: 'Jubah Bintang Petualang', icon: '🦸', price: 140, type: 'cosmetic', slot: 'cape', rarity: 'epic', description: 'Jubah biru-emas berkerlap bintang yang berkibar di Open World & Duel!' },
+    { id: 'pet-fox', name: 'Rubah Angka (Pet)', icon: '🦊', price: 160, type: 'pet', slot: 'pet', rarity: 'epic', description: 'Pet pendamping rubah cerdik yang selalu mengikuti langkahmu!' },
+    { id: 'pet-owl', name: 'Burung Hantu Bijak (Pet)', icon: '🦉', price: 240, type: 'pet', slot: 'pet', rarity: 'legendary', description: 'Pet pendamping burung hantu ilmuwan yang melayang di sampingmu!' },
+    { id: 'balloon-sky', name: 'Balon Udara Ekspedisi', icon: '🎈', price: 600, type: 'vehicle', rarity: 'epic', description: 'Balon ekspedisi ikonik yang melayang di Peta Kepulauan!' }
   ],
 
   badges: [
@@ -313,9 +313,9 @@ window.GAME_DATA = {
   ],
 
   duelBots: [
-    { id: 'guru-muda', name: 'Guru Muda', title: 'Pelatih Dasar', hp: 30, accuracy: 0.55, reward: 60, portrait: 'assets/guardian-bulat.jpg', fighter: 'assets/fighter-bulat.png' },
-    { id: 'guru-dewasa', name: 'Guru Senior', title: 'Ahli Strategi', hp: 40, accuracy: 0.72, reward: 100, portrait: 'assets/guardian-himpunan.jpg', fighter: 'assets/fighter-himpunan.png' },
-    { id: 'guru-tua', name: 'Mahaguru Angka', title: 'Legenda Arena', hp: 50, accuracy: 0.86, reward: 160, portrait: 'assets/guardian-aljabar.jpg', fighter: 'assets/fighter-aljabar.png' }
+    { id: 'guru-muda', name: 'Guru Muda', title: 'Pelatih Dasar', hp: 30, accuracy: 0.55, reward: 25, portrait: 'assets/guardian-bulat.jpg', fighter: 'assets/fighter-bulat.png' },
+    { id: 'guru-dewasa', name: 'Guru Senior', title: 'Ahli Strategi', hp: 40, accuracy: 0.72, reward: 45, portrait: 'assets/guardian-himpunan.jpg', fighter: 'assets/fighter-himpunan.png' },
+    { id: 'guru-tua', name: 'Mahaguru Angka', title: 'Legenda Arena', hp: 50, accuracy: 0.86, reward: 75, portrait: 'assets/guardian-aljabar.jpg', fighter: 'assets/fighter-aljabar.png' }
   ],
 
   snakesBoard: {

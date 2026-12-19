@@ -19,7 +19,9 @@ const ESCAPE_CASES = [
     title: 'Brankas Kompas Emas',
     subtitle: 'Tingkat Pemula · Petunjuk 4 Bab Dasar',
     img: 'assets/mode-escape.jpg',
-    reward: 120,
+    reward: 45,
+    minReward: 20,
+    penalty: 5,
     intro: 'Kapten! Peta Kompas Emas terkunci di dalam brankas kuno ruang bawah tanah. Pecahkan 4 petunjuk di meja detektif untuk menemukan kombinasi 4 digitnya!'
   },
   {
@@ -27,7 +29,9 @@ const ESCAPE_CASES = [
     title: 'Ruang Rahasia Candi Kristal',
     subtitle: 'Tingkat Menengah · Persentase & Irisan',
     img: 'assets/guardian-himpunan.jpg',
-    reward: 150,
+    reward: 65,
+    minReward: 25,
+    penalty: 6,
     intro: 'Pintu batu Candi Himpunan menyegel permata pengetahuan. Hitung takaran pecahan, suhu gua, dan irisan artefak untuk membuka kuncinya!'
   },
   {
@@ -35,7 +39,9 @@ const ESCAPE_CASES = [
     title: 'Gudang Sandi Mahaguru',
     subtitle: 'Tingkat Tantangan · Perkalian Negatif & Komplemen',
     img: 'assets/guardian-aljabar.jpg',
-    reward: 190,
+    reward: 90,
+    minReward: 35,
+    penalty: 8,
     intro: 'Lemari besi Automaton Sandi memiliki kunci angka acak terbaru setiap misi. Gunakan ketelitianmu dan buktikan dirimu Detektif Kerajaan!'
   }
 ];
@@ -225,9 +231,11 @@ function submitEscapeCode() {
 
   if (exact === 4) {
     es.status = 'won';
-    const reward = Math.max(60, es.caseCfg.reward - (es.attempts - 1) * 15);
+    const firstClear = !Array.isArray(state.escapeCleared) || !state.escapeCleared.includes(es.caseCfg.id);
+    const fullReward = Math.max(es.caseCfg.minReward || 20, es.caseCfg.reward - (es.attempts - 1) * (es.caseCfg.penalty || 5));
+    const reward = firstClear ? fullReward : Math.max(10, Math.round(fullReward * 0.35));
     es.bannerBonusCoins = reward;
-    es.feedback = `🔓 BRANKAS TERBUKA! Kombinasi ${target.join(' - ')} tepat! Kamu meraih 🪙 +${reward} Koin!`;
+    es.feedback = `🔓 BRANKAS TERBUKA! Kombinasi ${target.join(' - ')} tepat! Kamu meraih 🪙 +${reward} Koin${firstClear ? '' : ' (Hadiah Ulang)'}!`;
     state.totalAnswered += 4;
     state.totalCorrect += 4;
     state.addCoins(reward);
@@ -645,7 +653,7 @@ function handleMarketSubmit(timedOut = false) {
   if (ok) {
     state.totalCorrect++;
     ms.servedOk++;
-    const bonus = ms.relaxedMode ? 20 : 25 + Math.floor(ms.timeLeftMs / 3500);
+    const bonus = ms.relaxedMode ? 6 : 8 + Math.floor(ms.timeLeftMs / 7500);
     ms.profit += bonus;
     ms.feedback = { ok: true, msg: `✅ Tepat! Pelanggan senang (+🪙 ${bonus} Laba). ${cur.explain}` };
     audio.play('correct');
@@ -671,7 +679,7 @@ function nextMarketCustomer() {
     ms.finished = true;
     if (!ms.rewardSaved) {
       ms.rewardSaved = true;
-      const totalEarned = ms.profit + (ms.servedOk === ms.totalCustomers ? 30 : 0);
+      const totalEarned = ms.profit + (ms.servedOk === ms.totalCustomers ? 12 : 0);
       state.addCoins(totalEarned);
       state.recordMarketShift(ms.servedOk, totalEarned);
       audio.play('victory');
@@ -1380,7 +1388,7 @@ async function submitBuilderQuiz() {
   }
 
   state.unlockBadge('quiz-creator');
-  state.addCoins(25);
+  state.addCoins(15);
   await refreshClassBank();
   builderDraft = defaultBuilderDraft();
   builderTab = 'play';
@@ -1460,7 +1468,7 @@ async function nextCustomQuizQuestion() {
     ps.finished = true;
     if (!ps.saved) {
       ps.saved = true;
-      const reward = state.markCustomCleared(ps.quiz.quizCode) ? (25 + ps.score * 10) : (10 + ps.score * 5);
+      const reward = state.markCustomCleared(ps.quiz.quizCode) ? (10 + ps.score * 3) : (4 + ps.score * 1);
       state.addCoins(reward);
       state.unlockBadge('quiz-creator');
       ps.coinReward = reward;
@@ -1513,7 +1521,7 @@ function renderQuizBuilder() {
             <div class="stat-tiles">
               <div class="stat-tile"><b class="tnum">${ps.score}/${total}</b><span>Jawaban Benar</span></div>
               <div class="stat-tile"><b class="tnum">${Math.round((ps.score / total) * 100)}%</b><span>Akurasi</span></div>
-              <div class="stat-tile"><b class="tnum">🪙 +${ps.coinReward || 20}</b><span>Koin Diperoleh</span></div>
+              <div class="stat-tile"><b class="tnum">🪙 +${ps.coinReward ?? 0}</b><span>Koin Diperoleh</span></div>
             </div>
             <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
               <button class="gbtn gbtn-gold" onclick="startCustomQuizPlay('${esc(ps.quiz.quizCode)}')">🔄 Ulangi Kuis</button>
