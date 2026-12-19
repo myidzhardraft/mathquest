@@ -546,10 +546,14 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   font-size: 0.62rem;
 }
 
-/* Developer ring (clean, zero ornate shop frame) */
+/* Developer ring (clean in Lobby/Info; Special Cyber-Sovereign border in Chat Global only) */
 .mq-border-developer {
   background: linear-gradient(135deg, #4338ca, #818cf8);
   box-shadow: 0 2px 6px rgba(67, 56, 202, 0.28);
+}
+.mq-border-developer-special .mq-avatar-ml-svg {
+  filter: drop-shadow(0 0 9px rgba(56, 189, 248, 0.86));
+  animation: mqBorderPulse 2.4s ease-in-out infinite;
 }
 
 /* Aura glows per tier on ornate MLBB frames */

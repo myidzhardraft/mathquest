@@ -885,6 +885,21 @@ function renderMlBorderSvg(borderKey) {
     front = `
       ${mlCrownTop(`url(#${gB})`, '#451a03', '#10b981')}
       ${mlGem(50, 95, 4.5, 5.5, '#ef4444', '#fef08a')}`;
+  } else if (borderKey === 'mq-border-developer-special') {
+    defs = mlGrad(gA, [['0%', '#22d3ee'], ['50%', '#4f46e5'], ['100%', '#fbbf24']])
+      + mlGrad(gB, [['0%', '#a5f3fc'], ['50%', '#6366f1'], ['100%', '#1e1b4b']])
+      + mlGrad(gC, [['0%', '#fef08a'], ['55%', '#f59e0b'], ['100%', '#78350f']]);
+    ringStroke = '#1e1b4b';
+    innerStroke = '#a5f3fc';
+    back = `
+      ${mlWingPair(`url(#${gB})`, '#1e1b4b')}
+      <path d="${mlRadialHaloPath(12, 57.5, 47.2, 41, 0)}" fill="url(#${gC})" fill-rule="evenodd" stroke="#1e1b4b" stroke-width="1.2"/>`;
+    front = `
+      ${mlCrownTop(`url(#${gC})`, '#1e1b4b', '#22d3ee')}
+      <circle cx="20" cy="14" r="2.3" fill="#22d3ee" stroke="#1e1b4b" stroke-width="0.9"/>
+      <circle cx="80" cy="14" r="2.3" fill="#22d3ee" stroke="#1e1b4b" stroke-width="0.9"/>
+      <path d="M35,91 L50,101 L65,91 L59,89 Q50,94 41,89 Z" fill="url(#${gC})" stroke="#1e1b4b" stroke-width="1.15"/>
+      ${mlGem(50, 95, 4.2, 5.2, '#38bdf8', '#fef08a')}`;
   } else if (borderKey === 'mq-border-default-guru') {
     defs = mlGrad(gA, [['0%', '#fbbf24'], ['50%', '#dc2626'], ['100%', '#7f1d1d']])
       + mlGrad(gB, [['0%', '#fef08a'], ['100%', '#b45309']]);
@@ -922,17 +937,20 @@ function resolveBorderItem(borderId, role = 'student') {
   return item;
 }
 
-function renderAvatarWithBorder({ photoUrl = '', name = 'Penjelajah', role = 'student', borderId = '', size = 76, extraHtml = '', cls = '' } = {}) {
+function renderAvatarWithBorder({ photoUrl = '', name = 'Penjelajah', role = 'student', borderId = '', size = 76, extraHtml = '', cls = '', allowDevBorder = false } = {}) {
   const safeRole = role === 'developer' ? 'developer' : (role === 'teacher' ? 'teacher' : 'student');
   const bItem = resolveBorderItem(borderId, safeRole);
+  const useDevSpecial = safeRole === 'developer' && allowDevBorder;
   const ringCls = safeRole === 'developer'
-    ? 'mq-border-developer'
+    ? (useDevSpecial ? 'mq-border-developer-special' : 'mq-border-developer')
     : (bItem
       ? bItem.borderClass
       : (safeRole === 'teacher' ? 'mq-border-default-guru' : 'mq-border-default-student'));
-  const isMl = safeRole !== 'developer';
-  const frameTitle = bItem ? bItem.name : (safeRole === 'teacher' ? 'Akun Guru' : (safeRole === 'developer' ? 'Developer' : 'Penjelajah'));
-  const padPx = safeRole === 'developer' ? 2.5 : 0;
+  const isMl = safeRole !== 'developer' || useDevSpecial;
+  const frameTitle = useDevSpecial
+    ? 'Bingkai Eksklusif Developer'
+    : (bItem ? bItem.name : (safeRole === 'teacher' ? 'Akun Guru' : (safeRole === 'developer' ? 'Developer' : 'Penjelajah')));
+  const padPx = isMl ? 0 : 2.5;
   return `
     <div class="mq-avatar-frame ${isMl ? 'has-ml ' : ''}${ringCls} ${cls}" style="--av-size:${size}px;padding:${padPx}px" title="${esc(frameTitle)}">
       <img class="mq-avatar-img" src="${portraitSrcOf(photoUrl)}" alt="${esc(name)}">
@@ -4130,7 +4148,7 @@ function renderShop() {
         <h2 class="gh white" style="font-size:clamp(1.15rem,2.6vw,1.45rem);margin:0">
           ${isTeacher ? '👑 Koleksi Border Profil Khusus Guru' : '🎨 Koleksi Border Profil Siswa'}
         </h2>
-        <span class="badge-pill" style="background:#fffbeb">✨ Tampil di Profil &amp; Chat Global</span>
+        <span class="badge-pill">✨ Tampil di Profil &amp; Chat Global</span>
       </div>
       <div class="shop-grid">${myBorders.map(renderShopCard).join('')}</div>
 
@@ -4455,7 +4473,7 @@ function renderGlobalChatPage() {
                   const cls = m.role === 'developer' ? 'developer' : (m.role === 'teacher' ? 'teacher' : (isMine ? 'mine' : ''));
                   return `
                     <div class="gchat-item ${cls}">
-                      ${renderAvatarWithBorder({ photoUrl: m.photoUrl, name: m.name, role: m.role, borderId: m.border, size: 48 })}
+                      ${renderAvatarWithBorder({ photoUrl: m.photoUrl, name: m.name, role: m.role, borderId: m.border, size: 48, allowDevBorder: true })}
                       <div style="flex:1;min-width:0">
                         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
                           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
