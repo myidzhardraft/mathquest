@@ -3,46 +3,59 @@
 // Core State, SQLite Sync, Streamlined HUD, Lobby, Labs, Misi, Shop, Guru
 // ═══════════════════════════════════════════════════════════════════
 
-// ── Audio Manager (SFX + Adventure / Quest Backsound) ────────────
+// ── Audio Manager (SFX + Explorer Seamless Buffer Backsound) ────
 class AudioManager {
   constructor() {
     this.ctx = null;
+    this.compressor = null;
     this.master = null;
     this.bgmGain = null;
     this.sfxGain = null;
-    this.noiseBuf = null;
-    this.bgmTimer = null;
-    this.bgmIntervalMs = 230;
-    this.bgmStep = 0;
+    this.activeSource = null;
+    this.activeBus = null;
+    this.activeTheme = '';
+    this.bufferCache = {};
+    this.playToken = 0;
     this.theme = 'adventure';
+    this.bgmPaused = false;
+    this.hiddenPaused = typeof document !== 'undefined' ? !!document.hidden : false;
+    this._resuming = false;
     // Selalu aktif (tidak di-mute) setiap kali halaman di-refresh
     this.muted = false;
     try { localStorage.removeItem('mq_muted'); } catch {}
     this.unlockBound = false;
+  }
+  isIntroBlocking() {
+    const el = typeof document !== 'undefined' ? document.getElementById('intro3d') : null;
+    return Boolean(el && !el.hidden);
   }
   init() {
     if (!this.ctx) {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
       this.ctx = new AC();
+      this.compressor = this.ctx.createDynamicsCompressor();
+      this.compressor.threshold.setValueAtTime(-14, this.ctx.currentTime);
+      this.compressor.knee.setValueAtTime(18, this.ctx.currentTime);
+      this.compressor.ratio.setValueAtTime(3, this.ctx.currentTime);
+      this.compressor.attack.setValueAtTime(0.008, this.ctx.currentTime);
+      this.compressor.release.setValueAtTime(0.18, this.ctx.currentTime);
+
       this.master = this.ctx.createGain();
       this.bgmGain = this.ctx.createGain();
       this.sfxGain = this.ctx.createGain();
-      this.master.gain.value = 0.85;
-      this.bgmGain.gain.value = this.muted ? 0 : 0.16;
+      this.master.gain.value = 0.88;
+      this.bgmGain.gain.value = this.muted ? 0 : 0.40;
       this.sfxGain.gain.value = this.muted ? 0 : 0.65;
-      this.bgmGain.connect(this.master);
-      this.sfxGain.connect(this.master);
+      this.bgmGain.connect(this.compressor);
+      this.sfxGain.connect(this.compressor);
+      this.compressor.connect(this.master);
       this.master.connect(this.ctx.destination);
-
-      // Soft shaker noise buffer for acoustic rhythm
-      const len = Math.floor(this.ctx.sampleRate * 0.06);
-      this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-      const ch = this.noiseBuf.getChannelData(0);
-      for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.3));
-    }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+      this.ctx.onstatechange = () => {
+        if (this.ctx && this.ctx.state === 'running' && !this.activeSource && !this.muted && !this.bgmPaused && !this.hiddenPaused && !this.isIntroBlocking()) {
+          this._startTargetTheme();
+        }
+      };
     }
   }
   bindGestureUnlock() {
@@ -56,118 +69,151 @@ class AudioManager {
     };
     ['pointerdown', 'keydown', 'touchstart'].forEach(ev => window.addEventListener(ev, onGesture, { capture: true, passive: true }));
   }
-  unlock() {
+  _ensureRunningThen(onReady) {
     this.init();
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().then(() => { if (!this.bgmTimer) this.startBgmLoop(); }).catch(() => {});
-    } else if (this.ctx && !this.bgmTimer) {
-      this.startBgmLoop();
+    if (!this.ctx) return;
+    if (this.ctx.state === 'running') {
+      if (onReady) onReady();
+      return;
     }
+    if (this.ctx.state === 'suspended' && !this._resuming) {
+      this._resuming = true;
+      this.ctx.resume().then(() => {
+        this._resuming = false;
+        if (this.ctx && this.ctx.state === 'running') {
+          if (onReady) onReady();
+          else this._startTargetTheme();
+        }
+      }).catch(() => { this._resuming = false; });
+    }
+  }
+  unlock() {
+    this._ensureRunningThen(() => this._startTargetTheme());
   }
   tryStartBgm(theme) {
     this.bgmPaused = false;
     if (theme) this.setBgmTheme(theme);
     this.bindGestureUnlock();
-    this.init();
-    if (this.ctx && this.ctx.state === 'running' && !this.bgmTimer) this.startBgmLoop();
+    this._ensureRunningThen(() => this._startTargetTheme());
   }
   setBgmTheme(theme) {
     const allowed = ['adventure', 'lab', 'battle', 'game'];
     const next = allowed.includes(theme) ? theme : (theme === 'quiz' ? 'battle' : 'adventure');
-    const nextMs = next === 'battle' ? 165 : (next === 'game' ? 195 : (next === 'lab' ? 280 : 230));
-    const changed = this.theme !== next || this.bgmIntervalMs !== nextMs;
+    if (this.theme === next && this.activeSource && !this.bgmPaused && !this.hiddenPaused && !this.muted) return;
     this.theme = next;
-    this.bgmIntervalMs = nextMs;
-    if (changed && this.bgmTimer) {
-      clearInterval(this.bgmTimer);
-      this.bgmTimer = null;
-      this.startBgmLoop();
+    if (!this.bgmPaused && !this.hiddenPaused && !this.muted && !this.isIntroBlocking()) {
+      this._ensureRunningThen(() => this._startTargetTheme());
     }
   }
-  startBgmLoop() {
-    if (this.bgmTimer) return;
-    // 4 Dynamic Procedural Themes matched to active mode
-    const melodies = {
-      adventure: {
-        lead: [523.25, 0, 659.25, 783.99, 880, 0, 783.99, 659.25, 587.33, 659.25, 698.46, 0, 659.25, 0, 587.33, 523.25, 659.25, 0, 783.99, 1046.5, 880, 0, 783.99, 659.25, 587.33, 0, 659.25, 587.33, 523.25, 0, 392.0, 0],
-        bass: [130.81, 0, 196.0, 0, 174.61, 0, 196.0, 0, 146.83, 0, 196.0, 0, 130.81, 0, 196.0, 0, 174.61, 0, 261.63, 0, 164.81, 0, 220.0, 0, 146.83, 0, 196.0, 0, 130.81, 0, 196.0, 0],
-        wave: 'triangle', leadVol: 0.21, shakerVol: 0.08
-      },
-      lab: {
-        lead: [523.25, 0, 659.25, 0, 783.99, 0, 659.25, 0, 587.33, 0, 698.46, 0, 659.25, 0, 523.25, 0, 440.0, 0, 523.25, 0, 659.25, 0, 587.33, 0, 493.88, 0, 587.33, 0, 523.25, 0, 392.0, 0],
-        bass: [130.81, 0, 0, 196.0, 174.61, 0, 0, 130.81, 146.83, 0, 0, 196.0, 130.81, 0, 0, 196.0, 110.0, 0, 0, 164.81, 174.61, 0, 0, 130.81, 123.47, 0, 0, 146.83, 130.81, 0, 0, 0],
-        wave: 'sine', leadVol: 0.19, shakerVol: 0.03
-      },
-      battle: {
-        lead: [440, 0, 523.25, 587.33, 659.25, 0, 659.25, 783.99, 880, 0, 783.99, 659.25, 587.33, 659.25, 523.25, 0, 440, 440, 523.25, 587.33, 659.25, 783.99, 880, 0, 987.77, 880, 783.99, 659.25, 587.33, 523.25, 440, 0],
-        bass: [110, 110, 164.81, 110, 146.83, 146.83, 220, 146.83, 164.81, 164.81, 246.94, 164.81, 130.81, 146.83, 164.81, 110, 110, 110, 164.81, 110, 130.81, 130.81, 196, 130.81, 146.83, 146.83, 220, 146.83, 164.81, 196, 220, 0],
-        wave: 'sawtooth', leadVol: 0.14, shakerVol: 0.16
-      },
-      game: {
-        lead: [587.33, 659.25, 783.99, 0, 880, 783.99, 659.25, 587.33, 523.25, 587.33, 659.25, 0, 783.99, 659.25, 587.33, 0, 659.25, 783.99, 880, 1046.5, 880, 0, 783.99, 659.25, 587.33, 659.25, 783.99, 659.25, 523.25, 0, 392, 0],
-        bass: [146.83, 0, 220, 0, 196, 0, 293.66, 0, 130.81, 0, 196, 0, 174.61, 0, 220, 0, 164.81, 0, 246.94, 0, 196, 0, 261.63, 0, 146.83, 0, 196, 0, 130.81, 0, 196, 0],
-        wave: 'triangle', leadVol: 0.22, shakerVol: 0.12
+  stopBgm(fadeSec = 0.08) {
+    this.playToken++;
+    if (!this.ctx) {
+      this.activeSource = null;
+      this.activeBus = null;
+      this.activeTheme = '';
+      return;
+    }
+    const oldSrc = this.activeSource;
+    const oldBus = this.activeBus;
+    this.activeSource = null;
+    this.activeBus = null;
+    this.activeTheme = '';
+    if (oldSrc || oldBus) {
+      const now = this.ctx.currentTime;
+      if (oldBus) {
+        try {
+          oldBus.gain.cancelScheduledValues(now);
+          oldBus.gain.setValueAtTime(Math.max(0.0001, oldBus.gain.value || 1), now);
+          oldBus.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
+        } catch {}
+      }
+      if (oldSrc) {
+        try { oldSrc.stop(now + fadeSec + 0.02); } catch {}
+      }
+      setTimeout(() => {
+        try { oldSrc?.disconnect(); } catch {}
+        try { oldBus?.disconnect(); } catch {}
+      }, Math.ceil((fadeSec + 0.06) * 1000));
+    }
+  }
+  _startTargetTheme() {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    if (this.muted || this.bgmPaused || this.hiddenPaused || this.isIntroBlocking()) return;
+    const target = this.theme || 'adventure';
+    if (this.activeSource && this.activeTheme === target) return;
+
+    this.stopBgm(0.08);
+    const token = ++this.playToken;
+
+    let buf = this.bufferCache[target];
+    if (!buf && window.ExplorerAudioEngine) {
+      buf = window.ExplorerAudioEngine.buildAudioBuffer(this.ctx, target);
+      this.bufferCache[target] = buf;
+    }
+    if (!buf) return;
+    if (token !== this.playToken || !this.ctx || this.ctx.state !== 'running') return;
+    if (this.muted || this.bgmPaused || this.hiddenPaused || this.isIntroBlocking()) return;
+
+    const bus = this.ctx.createGain();
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+
+    const now = this.ctx.currentTime;
+    bus.gain.setValueAtTime(0.0001, now);
+    bus.gain.linearRampToValueAtTime(1.0, now + 0.14);
+
+    src.connect(bus);
+    bus.connect(this.bgmGain);
+    src.onended = () => {
+      if (this.activeSource === src) {
+        this.activeSource = null;
+        this.activeBus = null;
+        this.activeTheme = '';
       }
     };
-
-    const playNote = (freq, dur, wave, vol, t) => {
-      const o = this.ctx.createOscillator();
-      const g = this.ctx.createGain();
-      o.type = wave;
-      o.frequency.setValueAtTime(freq, t);
-      g.gain.setValueAtTime(0.001, t);
-      g.gain.linearRampToValueAtTime(vol, t + 0.018);
-      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-      o.connect(g);
-      g.connect(this.bgmGain);
-      o.start(t);
-      o.stop(t + dur + 0.03);
-    };
-
-    const playShaker = (vol, t) => {
-      if (!this.noiseBuf) return;
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.noiseBuf;
-      const hp = this.ctx.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.value = 5200;
-      const g = this.ctx.createGain();
-      g.gain.setValueAtTime(vol, t);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.055);
-      src.connect(hp);
-      hp.connect(g);
-      g.connect(this.bgmGain);
-      src.start(t);
-    };
-
-    this.bgmTimer = setInterval(() => {
-      if (!this.ctx || this.ctx.state !== 'running' || this.muted || this.bgmPaused) return;
-      const t = this.ctx.currentTime + 0.02;
-      const s = this.bgmStep % 32;
-      const tr = melodies[this.theme] || melodies.adventure;
-      const lead = tr.lead[s];
-      const bass = tr.bass[s];
-      if (lead) playNote(lead, this.theme === 'battle' ? 0.16 : 0.25, tr.wave, tr.leadVol, t);
-      if (bass) playNote(bass, this.theme === 'battle' ? 0.22 : 0.32, 'sine', 0.28, t);
-      if (s % 2 === 1 || (this.theme === 'battle' && s % 2 === 0)) playShaker(tr.shakerVol, t);
-      this.bgmStep++;
-    }, this.bgmIntervalMs);
+    this.activeSource = src;
+    this.activeBus = bus;
+    this.activeTheme = target;
+    src.start(now + 0.01);
   }
-  pauseBgm() { this.bgmPaused = true; }
-  resumeBgm() { this.bgmPaused = false; }
+  pauseBgm() {
+    this.bgmPaused = true;
+    this.stopBgm(0.08);
+  }
+  resumeBgm() {
+    this.bgmPaused = false;
+    if (!this.muted && !this.hiddenPaused && !this.isIntroBlocking()) {
+      this._ensureRunningThen(() => this._startTargetTheme());
+    }
+  }
+  handleVisibilityChange(hidden) {
+    this.hiddenPaused = !!hidden;
+    if (this.hiddenPaused) {
+      this.stopBgm(0.05);
+    } else if (!this.bgmPaused && !this.muted && !this.isIntroBlocking()) {
+      this._ensureRunningThen(() => this._startTargetTheme());
+    }
+  }
   toggleMute() {
     this.muted = !this.muted;
+    const vid = typeof document !== 'undefined' ? document.getElementById('introVideo') : null;
+    if (vid) vid.muted = this.muted;
     if (this.ctx && this.bgmGain && this.sfxGain) {
       const now = this.ctx.currentTime;
-      this.bgmGain.gain.setTargetAtTime(this.muted ? 0 : 0.16, now, 0.04);
+      this.bgmGain.gain.setTargetAtTime(this.muted ? 0 : 0.40, now, 0.04);
       this.sfxGain.gain.setTargetAtTime(this.muted ? 0 : 0.65, now, 0.04);
+    }
+    if (this.muted) this.stopBgm(0.06);
+    else if (!this.bgmPaused && !this.hiddenPaused && !this.isIntroBlocking()) {
+      this._ensureRunningThen(() => this._startTargetTheme());
     }
     return this.muted;
   }
   play(type) {
     if (this.muted) return;
     this.unlock();
-    if (!this.ctx) return;
+    if (!this.ctx || this.ctx.state !== 'running') return;
     const c = this.ctx;
     const now = c.currentTime;
     const dest = this.sfxGain || c.destination;
@@ -268,7 +314,7 @@ class ExpeditionState {
       labsVisited: [],
       islandStars: {},
       inventory: [],
-      equipped: { hat: '', cape: '', pet: '' },
+      equipped: { hat: '', cape: '', pet: '', border: '' },
       badges: [],
       currentStreak: 0,
       bestStreak: 0,
@@ -322,6 +368,10 @@ class ExpeditionState {
     Object.keys(def).forEach(k => {
       if (prog && prog[k] !== undefined) this[k] = prog[k];
     });
+    this.equipped = Object.assign(
+      { hat: '', cape: '', pet: '', border: '' },
+      (this.equipped && typeof this.equipped === 'object') ? this.equipped : {}
+    );
     this.saveLocalOnly();
   }
   snapshot() {
@@ -345,7 +395,7 @@ class ExpeditionState {
   }
   save(activityLabel) {
     this.saveLocalOnly();
-    if (!this.name) return;
+    if (!this.name || this.accountKey === '__dev_sandbox__' || this.role === 'developer') return;
     const label = activityLabel || pageLabel(currentPage);
     const rc = typeof worldState !== 'undefined' ? worldState.roomCode : '';
     mqApi.saveProgress({ name: this.name, accountKey: this.accountKey || '', progress: this.snapshot(), activity: label, roomCode: rc }).catch(() => {});
@@ -374,10 +424,12 @@ class ExpeditionState {
   }
   hasItem(id) { return this.inventory.includes(id); }
   buyItem(id) {
+    const item = shopItems.find(x => x.id === id);
+    if (!item) return;
+    if (item.forRole && item.forRole !== this.role) return;
     if (!this.inventory.includes(id)) {
       this.inventory.push(id);
-      const item = shopItems.find(x => x.id === id);
-      if (item && item.slot) {
+      if (item.slot) {
         this.equipped = this.equipped || {};
         this.equipped[item.slot] = id;
       }
@@ -387,9 +439,16 @@ class ExpeditionState {
   }
   isEquipped(slot, id) { return (this.equipped || {})[slot] === id; }
   toggleEquip(slot, id) {
+    const item = shopItems.find(x => x.id === id);
+    if (item && item.forRole && item.forRole !== this.role) return;
     this.equipped = this.equipped || {};
     this.equipped[slot] = this.equipped[slot] === id ? '' : id;
     this.save('Kustomisasi Karakter');
+  }
+  getBorderId() {
+    const bid = (this.equipped || {}).border || '';
+    const valid = typeof resolveBorderItem === 'function' ? resolveBorderItem(bid, this.role) : null;
+    return valid ? valid.id : '';
   }
   getPetIcon() {
     const pid = (this.equipped || {}).pet;
@@ -673,6 +732,215 @@ function portraitSrcOf(photoUrl) {
   return s.startsWith('data:image/') ? s : 'assets/explorer-hero.jpg';
 }
 
+let mqAvSeq = 0;
+
+function mlGrad(id, stops, vertical = false) {
+  const attrs = vertical ? 'x1="0%" y1="0%" x2="0%" y2="100%"' : 'x1="0%" y1="0%" x2="100%" y2="100%"';
+  return `<linearGradient id="${id}" ${attrs}>${stops.map(([o, c]) => `<stop offset="${o}" stop-color="${c}"/>`).join('')}</linearGradient>`;
+}
+
+function mlRadialHaloPath(count, rOuter, rInner, rHole = 41, offsetDeg = -90) {
+  const pts = [];
+  const total = count * 2;
+  for (let i = 0; i < total; i++) {
+    const a = ((i * 360 / total) + offsetDeg) * Math.PI / 180;
+    const r = i % 2 === 0 ? rOuter : rInner;
+    pts.push(`${i ? 'L' : 'M'}${(50 + Math.cos(a) * r).toFixed(1)},${(50 + Math.sin(a) * r).toFixed(1)}`);
+  }
+  const xL = (50 - rHole).toFixed(1);
+  const xR = (50 + rHole).toFixed(1);
+  return `${pts.join(' ')} Z M${xR},50 A${rHole},${rHole} 0 1,0 ${xL},50 A${rHole},${rHole} 0 1,0 ${xR},50 Z`;
+}
+
+function mlPetalsRing(angles, len, wid, rBase, fill, stroke, sw = 1.2) {
+  return angles.map(deg => `
+    <g transform="rotate(${deg} 50 50)">
+      <path d="M50,${(50 - rBase - len).toFixed(1)} C${(50 + wid).toFixed(1)},${(50 - rBase - len * 0.45).toFixed(1)} ${(50 + wid * 0.72).toFixed(1)},${(50 - rBase).toFixed(1)} 50,${(50 - rBase + 2).toFixed(1)} C${(50 - wid * 0.72).toFixed(1)},${(50 - rBase).toFixed(1)} ${(50 - wid).toFixed(1)},${(50 - rBase - len * 0.45).toFixed(1)} 50,${(50 - rBase - len).toFixed(1)} Z"
+        fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>
+    </g>`).join('');
+}
+
+function mlBlossom(cx, cy, r, petalFill, centerFill, stroke) {
+  const petals = [0, 72, 144, 216, 288].map(a =>
+    `<ellipse cx="0" cy="${(-r * 0.68).toFixed(1)}" rx="${(r * 0.42).toFixed(1)}" ry="${(r * 0.62).toFixed(1)}" fill="${petalFill}" stroke="${stroke}" stroke-width="0.95" transform="rotate(${a})"/>`
+  ).join('');
+  return `<g transform="translate(${cx} ${cy})">${petals}<circle cx="0" cy="0" r="${(r * 0.34).toFixed(1)}" fill="${centerFill}" stroke="${stroke}" stroke-width="0.85"/></g>`;
+}
+
+function mlGem(cx, cy, rx, ry, fill, stroke = '#fff') {
+  return `<polygon points="${cx},${cy - ry} ${cx + rx},${cy} ${cx},${cy + ry} ${cx - rx},${cy}" fill="${fill}" stroke="${stroke}" stroke-width="1.15"/><line x1="${cx - rx * 0.45}" y1="${cy}" x2="${cx}" y2="${cy - ry * 0.55}" stroke="rgba(255,255,255,0.8)" stroke-width="1"/>`;
+}
+
+function mlWingPair(fill, stroke) {
+  const oneWing = `<path d="M9,38 C-4,26 -15,15 -18,3 C-7,11 3,17 11,22 C-5,22 -14,26 -16,32 C-4,31 4,32 10,36 C-3,38 -11,43 -12,50 C-2,47 5,45 10,48 Z" fill="${fill}" stroke="${stroke}" stroke-width="1.25" stroke-linejoin="round"/>`;
+  return `${oneWing}<g transform="translate(100 0) scale(-1 1)">${oneWing}</g>`;
+}
+
+function mlCrownTop(fill, stroke, gemFill) {
+  return `
+    <path d="M31,7 L25,-12 L39,-3 L50,-19 L61,-3 L75,-12 L69,7 Z" fill="${fill}" stroke="${stroke}" stroke-width="1.45" stroke-linejoin="round"/>
+    ${mlGem(50, -5, 4.2, 5.4, gemFill, '#fffbeb')}
+    <circle cx="25" cy="-12" r="2.3" fill="#fffbeb" stroke="${stroke}" stroke-width="0.9"/>
+    <circle cx="75" cy="-12" r="2.3" fill="#fffbeb" stroke="${stroke}" stroke-width="0.9"/>`;
+}
+
+function renderMlBorderSvg(borderKey) {
+  const uid = `mqb${++mqAvSeq}`;
+  const gA = `${uid}a`;
+  const gB = `${uid}b`;
+  const gC = `${uid}c`;
+  let defs = '';
+  let back = '';
+  let ringFill = `url(#${gA})`;
+  let ringStroke = '#78350f';
+  let innerStroke = 'rgba(255,255,255,0.82)';
+  let front = '';
+
+  if (borderKey === 'mq-border-ocean') {
+    defs = mlGrad(gA, [['0%', '#38bdf8'], ['50%', '#0284c7'], ['100%', '#0e7490']])
+      + mlGrad(gB, [['0%', '#e0f2fe'], ['60%', '#06b6d4'], ['100%', '#1d4ed8']]);
+    ringStroke = '#082f49';
+    back = `
+      <path d="${mlRadialHaloPath(8, 56, 46.5, 41, 22.5)}" fill="url(#${gB})" fill-rule="evenodd" stroke="#0c4a6e" stroke-width="1.2"/>
+      <path d="M9,62 C-4,56 -9,43 2,34 C-1,44 3,52 10,55 Z" fill="#38bdf8" stroke="#0c4a6e" stroke-width="1.1"/>
+      <path d="M91,62 C104,56 109,43 98,34 C101,44 97,52 90,55 Z" fill="#38bdf8" stroke="#0c4a6e" stroke-width="1.1"/>`;
+    front = `
+      <path d="M40,6 L40,-7 L44,-4 L50,-16 L56,-4 L60,-7 L60,6 Z" fill="url(#${gB})" stroke="#082f49" stroke-width="1.2" stroke-linejoin="round"/>
+      ${mlGem(50, -3, 3.6, 4.8, '#bae6fd', '#0c4a6e')}
+      <circle cx="50" cy="94" r="3.6" fill="#e0f2fe" stroke="#0369a1" stroke-width="1.2"/>
+      <circle cx="8" cy="50" r="2.6" fill="#7dd3fc" stroke="#0c4a6e" stroke-width="1"/>
+      <circle cx="92" cy="50" r="2.6" fill="#7dd3fc" stroke="#0c4a6e" stroke-width="1"/>`;
+  } else if (borderKey === 'mq-border-emerald') {
+    defs = mlGrad(gA, [['0%', '#34d399'], ['50%', '#059669'], ['100%', '#064e3b']])
+      + mlGrad(gB, [['0%', '#fef08a'], ['65%', '#22c55e'], ['100%', '#14532d']]);
+    ringStroke = '#052e16';
+    back = mlPetalsRing([0, 60, 120, 180, 240, 300], 11, 6.5, 45.5, `url(#${gB})`, '#064e3b', 1.2)
+      + mlPetalsRing([30, 90, 150, 210, 270, 330], 8.5, 4.8, 46, '#fde047', '#065f46', 1.05);
+    front = `
+      ${mlBlossom(16, 22, 7.5, '#bbf7d0', '#fbbf24', '#065f46')}
+      ${mlBlossom(84, 22, 7.5, '#bbf7d0', '#fbbf24', '#065f46')}
+      ${mlGem(50, 4, 4.8, 6.2, '#34d399', '#fef08a')}
+      <path d="M36,92 Q50,101 64,92 Q50,95 36,92 Z" fill="#facc15" stroke="#065f46" stroke-width="1.1"/>`;
+  } else if (borderKey === 'mq-border-sakura') {
+    defs = mlGrad(gA, [['0%', '#fbcfe8'], ['50%', '#f472b6'], ['100%', '#be185d']])
+      + mlGrad(gB, [['0%', '#fff1f2'], ['55%', '#f9a8d4'], ['100%', '#db2777']]);
+    ringStroke = '#831843';
+    back = mlPetalsRing([0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330], 9.2, 6.4, 45.5, `url(#${gB})`, '#9d174d', 1.1);
+    front = `
+      ${mlBlossom(15, 20, 10.2, '#fbcfe8', '#fde047', '#9d174d')}
+      ${mlBlossom(85, 21, 9.2, '#fbcfe8', '#fde047', '#9d174d')}
+      ${mlBlossom(82, 82, 9.6, '#fbcfe8', '#fde047', '#9d174d')}
+      ${mlGem(50, 5, 4.2, 5.4, '#f43f5e', '#fff1f2')}
+      <circle cx="18" cy="81" r="2.6" fill="#fef08a" stroke="#9d174d" stroke-width="1"/>`;
+  } else if (borderKey === 'mq-border-flame') {
+    defs = mlGrad(gA, [['0%', '#fde047'], ['48%', '#f97316'], ['100%', '#991b1b']])
+      + mlGrad(gB, [['0%', '#fef08a'], ['45%', '#ef4444'], ['100%', '#450a0a']]);
+    ringStroke = '#450a0a';
+    back = `
+      <path d="${mlRadialHaloPath(16, 59.5, 47.2, 41, 0)}" fill="url(#${gB})" fill-rule="evenodd" stroke="#450a0a" stroke-width="1.2" stroke-linejoin="round"/>
+      <path d="M7,64 C-9,52 -15,34 -8,14 C-4,28 2,36 9,41 Z" fill="url(#${gB})" stroke="#450a0a" stroke-width="1.2"/>
+      <path d="M93,64 C109,52 115,34 108,14 C104,28 98,36 91,41 Z" fill="url(#${gB})" stroke="#450a0a" stroke-width="1.2"/>`;
+    front = `
+      <path d="M37,8 L50,-14 L63,8 Z" fill="url(#${gA})" stroke="#450a0a" stroke-width="1.3"/>
+      ${mlGem(50, 1, 4.5, 6.2, '#ef4444', '#fef08a')}
+      <polygon points="44,91 56,91 50,104" fill="#fbbf24" stroke="#450a0a" stroke-width="1.2"/>`;
+  } else if (borderKey === 'mq-border-cosmos') {
+    defs = mlGrad(gA, [['0%', '#38bdf8'], ['50%', '#8b5cf6'], ['100%', '#ec4899']])
+      + mlGrad(gB, [['0%', '#e0f2fe'], ['45%', '#a855f7'], ['100%', '#312e81']]);
+    ringStroke = '#1e1b4b';
+    back = `
+      ${mlWingPair(`url(#${gB})`, '#1e1b4b')}
+      <path d="${mlRadialHaloPath(8, 57, 46.5, 41, 22.5)}" fill="url(#${gA})" fill-rule="evenodd" stroke="#312e81" stroke-width="1.2"/>`;
+    front = `
+      <path d="M34,8 L43,-4 L50,-16 L57,-4 L66,8 Z" fill="url(#${gB})" stroke="#1e1b4b" stroke-width="1.3" stroke-linejoin="round"/>
+      ${mlGem(50, -1, 4.2, 5.8, '#38bdf8', '#fdf4ff')}
+      <circle cx="20" cy="14" r="2.2" fill="#e0f2fe"/><circle cx="80" cy="14" r="2.2" fill="#e0f2fe"/>
+      ${mlGem(50, 95, 4.4, 4.4, '#c084fc', '#fff')}`;
+  } else if (borderKey === 'mq-border-guru-royal') {
+    defs = mlGrad(gA, [['0%', '#fef08a'], ['45%', '#f59e0b'], ['100%', '#991b1b']])
+      + mlGrad(gB, [['0%', '#fde047'], ['65%', '#d97706'], ['100%', '#78350f']]);
+    ringStroke = '#450a0a';
+    back = `<path d="${mlRadialHaloPath(12, 55, 47, 41, 15)}" fill="url(#${gB})" fill-rule="evenodd" stroke="#450a0a" stroke-width="1.2"/>`;
+    front = `
+      ${mlCrownTop(`url(#${gB})`, '#450a0a', '#ef4444')}
+      <path d="M33,91 L50,100 L67,91 L61,89 Q50,93 39,89 Z" fill="url(#${gB})" stroke="#450a0a" stroke-width="1.15"/>`;
+  } else if (borderKey === 'mq-border-guru-sage') {
+    defs = mlGrad(gA, [['0%', '#fde68a'], ['50%', '#2563eb'], ['100%', '#1e3a8a']])
+      + mlGrad(gB, [['0%', '#fef08a'], ['55%', '#d97706'], ['100%', '#1e3a8a']]);
+    ringStroke = '#172554';
+    back = `
+      <path d="${mlRadialHaloPath(12, 56, 47.2, 41, 0)}" fill="url(#${gB})" fill-rule="evenodd" stroke="#172554" stroke-width="1.15"/>
+      ${mlPetalsRing([72, 108, 252, 288], 12, 6.2, 46, '#93c5fd', '#1e3a8a', 1.1)}`;
+    front = `
+      ${mlBlossom(50, 2, 7.2, '#60a5fa', '#fde047', '#172554')}
+      ${mlGem(50, 95, 4.2, 5.2, '#3b82f6', '#fef08a')}`;
+  } else if (borderKey === 'mq-border-guru-sovereign') {
+    defs = mlGrad(gA, [['0%', '#fef08a'], ['35%', '#f59e0b'], ['70%', '#10b981'], ['100%', '#dc2626']])
+      + mlGrad(gB, [['0%', '#fffbeb'], ['50%', '#f59e0b'], ['100%', '#78350f']])
+      + mlGrad(gC, [['0%', '#6ee7b7'], ['55%', '#059669'], ['100%', '#451a03']]);
+    ringStroke = '#451a03';
+    back = `
+      <path d="${mlRadialHaloPath(16, 61.5, 47.5, 41, 11.25)}" fill="url(#${gB})" fill-rule="evenodd" stroke="#451a03" stroke-width="1.15"/>
+      ${mlWingPair(`url(#${gC})`, '#451a03')}`;
+    front = `
+      ${mlCrownTop(`url(#${gB})`, '#451a03', '#10b981')}
+      ${mlGem(50, 95, 4.5, 5.5, '#ef4444', '#fef08a')}`;
+  } else if (borderKey === 'mq-border-default-guru') {
+    defs = mlGrad(gA, [['0%', '#fbbf24'], ['50%', '#dc2626'], ['100%', '#7f1d1d']])
+      + mlGrad(gB, [['0%', '#fef08a'], ['100%', '#b45309']]);
+    ringStroke = '#450a0a';
+    back = mlPetalsRing([0, 90, 180, 270], 7.5, 4.2, 46, `url(#${gB})`, '#7f1d1d', 1.1);
+    front = `${mlGem(50, 5, 4, 5, '#ef4444', '#fef08a')}`;
+  } else {
+    defs = mlGrad(gA, [['0%', '#fde68a'], ['55%', '#d97706'], ['100%', '#78350f']]);
+    ringStroke = '#4d2c0f';
+    back = `<path d="${mlRadialHaloPath(4, 55, 46.5, 41, 0)}" fill="#fbbf24" fill-rule="evenodd" stroke="#4d2c0f" stroke-width="1.1"/>`;
+    front = `
+      <circle cx="17" cy="17" r="2.2" fill="#fef08a" stroke="#78350f" stroke-width="0.9"/>
+      <circle cx="83" cy="17" r="2.2" fill="#fef08a" stroke="#78350f" stroke-width="0.9"/>
+      <circle cx="17" cy="83" r="2.2" fill="#fef08a" stroke="#78350f" stroke-width="0.9"/>
+      <circle cx="83" cy="83" r="2.2" fill="#fef08a" stroke="#78350f" stroke-width="0.9"/>`;
+  }
+
+  return `
+    <svg class="mq-avatar-ml-svg" viewBox="-22 -22 144 144" aria-hidden="true">
+      <defs>${defs}</defs>
+      ${back}
+      <circle cx="50" cy="50" r="44.8" fill="none" stroke="${ringFill}" stroke-width="7.6"/>
+      <circle cx="50" cy="50" r="48.5" fill="none" stroke="${ringStroke}" stroke-width="1.4"/>
+      <circle cx="50" cy="50" r="41" fill="none" stroke="${innerStroke}" stroke-width="1.3"/>
+      ${front}
+    </svg>`;
+}
+
+function resolveBorderItem(borderId, role = 'student') {
+  if (!borderId || role === 'developer') return null;
+  const item = shopItems.find(x => x.id === borderId && x.slot === 'border');
+  if (!item) return null;
+  const safeRole = role === 'teacher' ? 'teacher' : 'student';
+  if (item.forRole && item.forRole !== safeRole) return null;
+  return item;
+}
+
+function renderAvatarWithBorder({ photoUrl = '', name = 'Penjelajah', role = 'student', borderId = '', size = 76, extraHtml = '', cls = '' } = {}) {
+  const safeRole = role === 'developer' ? 'developer' : (role === 'teacher' ? 'teacher' : 'student');
+  const bItem = resolveBorderItem(borderId, safeRole);
+  const ringCls = safeRole === 'developer'
+    ? 'mq-border-developer'
+    : (bItem
+      ? bItem.borderClass
+      : (safeRole === 'teacher' ? 'mq-border-default-guru' : 'mq-border-default-student'));
+  const isMl = safeRole !== 'developer';
+  const frameTitle = bItem ? bItem.name : (safeRole === 'teacher' ? 'Akun Guru' : (safeRole === 'developer' ? 'Developer' : 'Penjelajah'));
+  const padPx = safeRole === 'developer' ? 2.5 : 0;
+  return `
+    <div class="mq-avatar-frame ${isMl ? 'has-ml ' : ''}${ringCls} ${cls}" style="--av-size:${size}px;padding:${padPx}px" title="${esc(frameTitle)}">
+      <img class="mq-avatar-img" src="${portraitSrcOf(photoUrl)}" alt="${esc(name)}">
+      ${isMl ? renderMlBorderSvg(ringCls) : ''}
+      ${extraHtml}
+    </div>`;
+}
+
 function explorerImg(cls = 'portrait-card', srcOverride = '') {
   const src = srcOverride ? portraitSrcOf(srcOverride) : portraitSrcOf(state.photoUrl);
   return `<img class="${cls}" src="${src}" alt="Penjelajah Ekspedisi">`;
@@ -774,7 +1042,7 @@ let lastPresenceSentMs = 0;
 let presenceIv = null;
 
 function sendPresenceHeartbeat(force = false, explicitActivity = '') {
-  if (!state.name) return;
+  if (!state.name || state.accountKey === '__dev_sandbox__' || state.role === 'developer') return;
   const now = Date.now();
   if (!force && now - lastPresenceSentMs < 15000) return;
   lastPresenceSentMs = now;
@@ -814,7 +1082,7 @@ function goBack() {
 function bgmMoodForPage(page) {
   if (['play', 'duel', 'escape'].includes(page)) return 'battle';
   if (['snakes', 'market', 'town'].includes(page)) return 'game';
-  if (['lab', 'teacher', 'builder', 'rapor', 'admin'].includes(page)) return 'lab';
+  if (['lab', 'teacher', 'builder', 'rapor'].includes(page)) return 'lab';
   return 'adventure';
 }
 
@@ -974,8 +1242,15 @@ async function verifyAdminFromModal() {
 
 function lockAdminSession() {
   adminSession = { verified: false, code: '', err: '' };
+  globalChatSendAs = 'auto';
+  const wasDevSandbox = state.accountKey === '__dev_sandbox__' || state.role === 'developer';
+  if (wasDevSandbox) {
+    state.clearSession();
+    resetAuthForms();
+  }
   audio.play('click');
-  if (currentPage === 'admin') navigate(state.name ? 'lobby' : 'login');
+  if (wasDevSandbox) navigate('login');
+  else if (currentPage === 'admin') navigate(state.name ? 'lobby' : 'login');
   else openCreditModal();
 }
 
@@ -984,12 +1259,17 @@ function navBar() {
   const isLobby = currentPage === 'lobby';
   const prevEntry = navHistory.length ? navHistory[navHistory.length - 1] : null;
   const showSeparateBack = !isLobby && prevEntry && prevEntry.page !== 'lobby';
+  const roleTag = state.role === 'developer'
+    ? '🛠️ ' + esc(state.name) + ' · Developer'
+    : (state.role === 'teacher'
+      ? `${state.avatarIcon} ${esc(state.name)} · Guru`
+      : `${state.avatarIcon} ${esc(state.name)} · ⭐ ${state.getTotalStars()}`);
   return `
     <header class="nav-shell">
       <div class="nav-left">
         ${showSeparateBack ? `<button class="gbtn gbtn-wood gbtn-sm" onclick="audio.play('click');goBack()" title="Kembali ke halaman sebelumnya">◀ Kembali</button>` : ''}
         ${!isLobby ? `<button class="gbtn gbtn-wood gbtn-sm" onclick="audio.play('click');navigate('lobby')" title="Kembali ke Lobby">🏠 Lobby</button>` : ''}
-        <span class="hud-plate">${state.avatarIcon} ${esc(state.name)} ${state.role === 'teacher' ? '· Guru' : `· ⭐ ${state.getTotalStars()}`}</span>
+        <span class="hud-plate">${roleTag}</span>
         ${state.role === 'teacher' && currentPage !== 'teacher'
           ? `<button class="gbtn gbtn-red gbtn-sm" onclick="audio.play('click');openTeacherDashboard()">👑 Ruang Guru</button>` : ''}
         ${adminSession.verified && currentPage !== 'admin'
@@ -1338,7 +1618,7 @@ function doLogout() {
   if (leavingName && rc) {
     mqApi.worldLeave({ name: leavingName, roomCode: rc }).catch(() => {});
   }
-  if (leavingName) {
+  if (leavingName && state.accountKey !== '__dev_sandbox__' && state.role !== 'developer') {
     mqApi.pingPresence?.({ name: leavingName, accountKey: state.accountKey || '', role: state.role || '', activity: 'Offline', online: false }).catch(() => {});
   }
   if (typeof broadcastWorldLeave === 'function') broadcastWorldLeave();
@@ -1350,6 +1630,7 @@ function doLogout() {
   }
   if (typeof pvpState !== 'undefined') { pvpState.myDuel = null; pvpState.openDuels = []; pvpState.roomCode = ''; }
   adminSession = { verified: false, code: '', err: '' };
+  globalChatSendAs = 'auto';
   state.clearSession();
   resetAuthForms();
   audio.play('click');
@@ -1435,6 +1716,7 @@ function renderLobby() {
   ];
 
   const petIcon = state.getPetIcon();
+  const isDev = state.role === 'developer';
   const isTeacher = state.role === 'teacher';
   const entries = isTeacher ? state.getClassEntries() : [];
   const activeEntry = isTeacher ? (entries.find(e => e.code === state.classCode) || entries[0]) : null;
@@ -1450,29 +1732,40 @@ function renderLobby() {
         <div class="guru-split-bar">
           <div style="display:flex;align-items:center;gap:12px;min-width:0">
             <div class="avatar-upload-box" onclick="triggerProfilePhotoUpload()" title="Klik untuk unggah foto profil">
-              ${explorerImg('portrait-medallion')}
-              <span class="avatar-cam-tag">📷</span>
+              ${renderAvatarWithBorder({
+                photoUrl: state.photoUrl,
+                name: state.name,
+                role: state.role,
+                borderId: state.getBorderId(),
+                size: 76,
+                cls: 'mq-avatar-lobby',
+                extraHtml: '<span class="avatar-cam-tag">📷</span>'
+              })}
             </div>
             <div style="min-width:0">
               <h1 style="font-family:var(--f-display);font-size:clamp(1.4rem,3.2vw,1.9rem);line-height:1.15;color:#543211;margin:0">
                 Selamat Datang, ${esc(state.name)}! ${petIcon ? `<span title="Pet Aktif">${petIcon}</span>` : ''}
               </h1>
               <div style="font-size:0.88rem;color:var(--ink-soft);font-weight:600;margin-top:3px">
-                ${isTeacher
-                  ? `👑 Mode Pengajar · <b>${entries.length} Kelas Aktif</b>`
-                  : `Rank: <b>${state.rank.name}</b> · Lab: <b>${state.labsVisited.length}/${islands.length}</b> · ⭐ <b>${state.getTotalStars()}</b> · Kelas: <b>${esc(state.classCode || 'Mandiri')}</b>`}
+                ${isDev
+                  ? '🛠️ Mode Sandbox Developer · <b>Akses Uji Seluruh Fitur</b>'
+                  : (isTeacher
+                    ? `👑 Mode Pengajar · <b>${entries.length} Kelas Aktif</b>`
+                    : `Rank: <b>${state.rank.name}</b> · Lab: <b>${state.labsVisited.length}/${islands.length}</b> · ⭐ <b>${state.getTotalStars()}</b> · Kelas: <b>${esc(state.classCode || 'Mandiri')}</b>`)}
               </div>
             </div>
           </div>
 
           <div class="guru-toolbar-group">
-            ${isTeacher ? `
+            ${isDev ? `
+              <button class="gbtn gbtn-gold gbtn-sm" onclick="audio.play('click');openAdminDashboard()">🛠️ Pusat Kontrol Developer</button>
+            ` : (isTeacher ? `
               <span class="class-code-pill tnum">🏫 ${esc(classLbl)}: <b>${esc(state.classCode || '-')}</b></span>
               <button class="gbtn gbtn-gold gbtn-sm" onclick="copyTeacherClassCode(this)">📋 Salin</button>
               <button class="gbtn gbtn-wood gbtn-sm" onclick="openManageClassesModal()">🏫 Kelas (${entries.length})</button>
             ` : `
               <button class="gbtn gbtn-sm" onclick="openJoinClassModal()">🏫 ${state.classCode ? 'Ganti Kelas' : 'Gabung Kelas'}</button>
-            `}
+            `)}
           </div>
         </div>
 
@@ -1513,6 +1806,167 @@ function renderLobby() {
 let teacherConfirmDeleteKey = '';
 let teacherDashboardScope = 'active'; // 'active' | 'all'
 let classConfirmDeleteCode = '';
+let classRenameCode = '';
+let classMutationQueue = Promise.resolve();
+let classMutationSeq = 0;
+
+function naturalCmp(a, b) {
+  const pa = String(a || '').split(/(\d+)/);
+  const pb = String(b || '').split(/(\d+)/);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const x = pa[i] || '', y = pb[i] || '';
+    if (x === y) continue;
+    if (/^\d+$/.test(x) && /^\d+$/.test(y)) {
+      const diff = Number(x) - Number(y);
+      if (diff) return diff;
+    } else {
+      const cmp = x.localeCompare(y, 'id', { sensitivity: 'base' });
+      if (cmp) return cmp;
+    }
+  }
+  return 0;
+}
+
+function runTeacherClassMutation(apiOpts, { fallbackUpdater, saveNote = 'Kelola Kelas Guru', sound = 'click', errFallback = 'Gagal memperbarui kelas.', resetScope = false, refetchStudents = false, optimistic = false } = {}) {
+  const mySeq = ++classMutationSeq;
+  const prevCode = state.classCode;
+  const prevCodes = state.getClassEntries();
+  if (optimistic && fallbackUpdater) {
+    const opt = fallbackUpdater(prevCodes);
+    if (opt && opt.error) {
+      if ($('#classesBox')) renderManageClassesContent(opt.error);
+      return Promise.resolve(false);
+    }
+    if (!opt || !opt.entries || !opt.entries.length) return Promise.resolve(false);
+    state.classCode = opt.activeCode || state.classCode;
+    state.classCodes = opt.entries;
+    audio.play(sound);
+    if ($('#classesBox')) renderManageClassesContent();
+    if (currentPage === 'teacher') renderTeacherDashboard(true);
+    else render();
+  }
+  const job = classMutationQueue.then(async () => {
+    try {
+      const res = await mqApi.teacherManageClass({ name: state.name, accountKey: state.accountKey || '', ...apiOpts });
+      if (!res || !res.ok) {
+        if (optimistic && mySeq === classMutationSeq) {
+          state.classCode = prevCode;
+          state.classCodes = prevCodes;
+          if ($('#classesBox')) renderManageClassesContent((res && res.error) || errFallback);
+          if (currentPage === 'teacher') renderTeacherDashboard(true);
+        } else if ($('#classesBox')) {
+          renderManageClassesContent((res && res.error) || errFallback);
+        }
+        return false;
+      }
+      if (mySeq === classMutationSeq) {
+        state.classCode = res.classCode;
+        state.classCodes = res.classCodes;
+      }
+    } catch {
+      if (!optimistic) {
+        const out = fallbackUpdater ? fallbackUpdater(state.getClassEntries()) : { entries: state.getClassEntries(), activeCode: state.classCode };
+        if (out && out.error) {
+          if ($('#classesBox')) renderManageClassesContent(out.error);
+          return false;
+        }
+        if (!out || !out.entries || !out.entries.length) return false;
+        if (mySeq === classMutationSeq) {
+          state.classCodes = out.entries;
+          state.classCode = out.activeCode || state.classCode;
+        }
+      }
+    }
+    if (mySeq !== classMutationSeq) return true;
+    if (resetScope) teacherDashboardScope = 'active';
+    state.save(saveNote);
+    if (!optimistic) {
+      audio.play(sound);
+      if ($('#classesBox')) renderManageClassesContent();
+      if (currentPage === 'teacher') {
+        if (refetchStudents) openTeacherDashboard();
+        else renderTeacherDashboard(true);
+      } else render();
+    }
+    return true;
+  });
+  classMutationQueue = job.catch(() => {});
+  return job;
+}
+
+async function sortTeacherClasses(sortMode = 'az') {
+  classConfirmDeleteCode = '';
+  classRenameCode = '';
+  await runTeacherClassMutation(
+    { action: 'sort', sortMode },
+    {
+      optimistic: true,
+      saveNote: 'Urutkan Kelas Guru',
+      sound: 'coin',
+      errFallback: 'Gagal mengurutkan daftar kelas.',
+      fallbackUpdater: (entries) => {
+        const sorted = [...entries];
+        if (sortMode === 'za') sorted.sort((a, b) => naturalCmp(b.label, a.label) || naturalCmp(b.code, a.code));
+        else if (sortMode === 'code') sorted.sort((a, b) => naturalCmp(a.code, b.code) || naturalCmp(a.label, b.label));
+        else sorted.sort((a, b) => naturalCmp(a.label, b.label) || naturalCmp(a.code, b.code));
+        return { entries: sorted, activeCode: state.classCode };
+      }
+    }
+  );
+}
+
+async function moveTeacherClass(code, direction) {
+  classConfirmDeleteCode = '';
+  classRenameCode = '';
+  await runTeacherClassMutation(
+    { action: 'move', classCode: code, direction },
+    {
+      optimistic: true,
+      saveNote: 'Ubah Urutan Kelas',
+      sound: 'click',
+      errFallback: 'Gagal menggeser posisi kelas.',
+      fallbackUpdater: (entries) => {
+        const arr = [...entries];
+        const idx = arr.findIndex(e => e.code === code);
+        if (idx < 0) return { error: 'Kelas tidak ditemukan.' };
+        const tgt = direction === 'up' ? idx - 1 : idx + 1;
+        if (tgt >= 0 && tgt < arr.length) [arr[idx], arr[tgt]] = [arr[tgt], arr[idx]];
+        return { entries: arr, activeCode: state.classCode };
+      }
+    }
+  );
+}
+
+function startRenameTeacherClass(code) {
+  classConfirmDeleteCode = '';
+  classRenameCode = classRenameCode === code ? '' : code;
+  audio.play('click');
+  renderManageClassesContent();
+  setTimeout(() => $('#renameClassInput')?.focus(), 20);
+}
+
+async function saveRenameTeacherClass(code) {
+  const label = ($('#renameClassInput')?.value || '').trim().slice(0, 24);
+  if (label.length < 2) {
+    renderManageClassesContent('Nama kelas minimal 2 karakter.');
+    return;
+  }
+  classRenameCode = '';
+  await runTeacherClassMutation(
+    { action: 'rename', classCode: code, label },
+    {
+      optimistic: true,
+      saveNote: 'Ubah Nama Kelas',
+      sound: 'coin',
+      errFallback: 'Gagal mengubah nama kelas.',
+      fallbackUpdater: (entries) => ({
+        entries: entries.map(e => e.code === code ? { ...e, label } : e),
+        activeCode: state.classCode
+      })
+    }
+  );
+}
 
 function masteryColor(pct) {
   if (pct === null || pct === undefined) return '#94a3b8';
@@ -1681,11 +2135,12 @@ function setTeacherDashboardScope(sc) {
 function openManageClassesModal() {
   audio.play('click');
   classConfirmDeleteCode = '';
+  classRenameCode = '';
   if ($('#classes-modal')) return;
   const m = document.createElement('div');
   m.id = 'classes-modal';
   m.className = 'modal-backdrop';
-  m.innerHTML = `<div class="panel modal-card" style="max-width:540px;display:grid;gap:12px" id="classesBox"></div>`;
+  m.innerHTML = `<div class="panel modal-card" style="max-width:620px;display:grid;gap:12px" id="classesBox"></div>`;
   m.addEventListener('click', e => { if (e.target === m) m.remove(); });
   document.body.appendChild(m);
   renderManageClassesContent();
@@ -1697,38 +2152,64 @@ function renderManageClassesContent(errMsg = '') {
   const entries = state.getClassEntries();
   box.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-      <h2 style="font-family:var(--f-display);color:#543211;font-size:1.42rem">🏫 Kelola Multi-Kelas Guru</h2>
+      <h2 style="font-family:var(--f-display);color:#543211;font-size:1.38rem">🏫 Kelola &amp; Urutkan Kelas</h2>
       <button class="gbtn gbtn-red gbtn-round" style="width:36px;height:36px" onclick="$('#classes-modal')?.remove()">×</button>
     </div>
-    <p style="font-size:0.86rem;color:var(--ink-soft)">
-      Buat kode berbeda untuk tiap kelas (misal <b>7A</b>, <b>7B</b>, <b>8A</b>) agar data siswa setiap rombel tetap rapi dan terpisah.
+    <p style="font-size:0.84rem;color:var(--ink-soft);margin-top:-4px">
+      Buat kelas berbeda tiap rombel, ubah nama kelas, atau atur urutan daftar kelas (<b>VII-1</b>, <b>VII-2</b>, dst.) agar rapi di Ruang Guru.
     </p>
-    <div style="display:grid;gap:8px;max-height:220px;overflow-y:auto">
-      ${entries.map(e => {
+    ${entries.length > 1 ? `
+      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;background:#fff8eb;border:1.5px solid #dec394;border-radius:10px">
+        <b style="font-size:0.82rem;color:#543211">🔀 Urutkan Otomatis:</b>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="gbtn gbtn-gold gbtn-sm" style="--h:30px;--cap:10px;font-size:0.74rem" onclick="sortTeacherClasses('az')">🔤 Nama A→Z</button>
+          <button class="gbtn gbtn-wood gbtn-sm" style="--h:30px;--cap:10px;font-size:0.74rem" onclick="sortTeacherClasses('za')">🔠 Nama Z→A</button>
+          <button class="gbtn gbtn-blue gbtn-sm" style="--h:30px;--cap:10px;font-size:0.74rem" onclick="sortTeacherClasses('code')">🏷️ Urut Kode</button>
+        </div>
+      </div>` : ''}
+    <div style="display:grid;gap:8px;max-height:260px;overflow-y:auto">
+      ${entries.map((e, idx) => {
         const isAct = e.code === state.classCode;
         const isDel = classConfirmDeleteCode === e.code;
+        const isRen = classRenameCode === e.code;
+        const isFirst = idx === 0;
+        const isLast = idx === entries.length - 1;
         return `
           <div class="ow-live-row" style="gap:8px;flex-wrap:wrap;${isAct ? 'border-color:#0ea5e9;background:#f0f9ff' : ''}">
-            <div style="min-width:0">
-              <b style="color:#0f3f59">${esc(e.label)}</b>
-              <div class="tnum" style="font-size:0.8rem;color:#b91c1c;font-weight:800">${esc(e.code)} ${isAct ? '· ✅ Aktif' : ''}</div>
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 180px">
+              <span class="tnum" style="font-size:0.76rem;font-weight:800;color:#784414;background:#f6ead2;border:1px solid #d4b17a;border-radius:8px;padding:2px 7px;flex:none">#${idx + 1}</span>
+              ${isRen ? `
+                <form style="display:flex;gap:6px;align-items:center;flex:1;min-width:0" onsubmit="event.preventDefault();saveRenameTeacherClass('${esc(e.code)}')">
+                  <input class="input-journal" id="renameClassInput" value="${esc(e.label)}" maxlength="24" style="font-size:0.84rem;padding:4px 8px;text-align:left;min-width:0;flex:1">
+                  <button class="gbtn gbtn-green gbtn-sm" style="--h:30px;--cap:9px;font-size:0.74rem" type="submit" title="Simpan nama kelas">💾</button>
+                  <button class="gbtn gbtn-wood gbtn-sm" style="--h:30px;--cap:9px;font-size:0.74rem" type="button" onclick="classRenameCode='';renderManageClassesContent()">✕</button>
+                </form>` : `
+                <div style="min-width:0">
+                  <b style="color:#0f3f59;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(e.label)}</b>
+                  <div class="tnum" style="font-size:0.78rem;color:#b91c1c;font-weight:800">${esc(e.code)} ${isAct ? '· ✅ Aktif' : ''}</div>
+                </div>`}
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-              <button class="gbtn gbtn-gold gbtn-sm" style="--h:30px;--cap:10px;font-size:0.75rem" onclick="navigator.clipboard?.writeText('${esc(e.code)}').catch(()=>{});this.textContent='✅';audio.play('coin')">📋</button>
-              ${!isAct ? `<button class="gbtn gbtn-green gbtn-sm" style="--h:30px;--cap:10px;font-size:0.75rem" onclick="selectTeacherClass('${esc(e.code)}');$('#classes-modal')?.remove()">Pilih</button>` : ''}
-              ${entries.length > 1
-                ? (isDel
-                    ? `<button class="gbtn gbtn-red gbtn-sm" style="--h:30px;--cap:10px;font-size:0.74rem" onclick="deleteTeacherClass('${esc(e.code)}',true)">⚠️ Yakin</button>
-                       <button class="gbtn gbtn-wood gbtn-sm" style="--h:30px;--cap:10px;font-size:0.74rem" onclick="classConfirmDeleteCode='';renderManageClassesContent()">Batal</button>`
-                    : `<button class="gbtn gbtn-red gbtn-sm" style="--h:30px;--cap:10px;font-size:0.75rem" onclick="deleteTeacherClass('${esc(e.code)}')">🗑️</button>`)
-                : ''}
-            </div>
+            ${!isRen ? `
+              <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
+                ${entries.length > 1 ? `
+                  <button class="gbtn gbtn-wood gbtn-sm" style="--h:30px;--cap:9px;font-size:0.74rem;${isFirst ? 'opacity:0.42' : ''}" ${isFirst ? 'disabled' : ''} onclick="moveTeacherClass('${esc(e.code)}','up')" title="Geser ke atas">⬆️</button>
+                  <button class="gbtn gbtn-wood gbtn-sm" style="--h:30px;--cap:9px;font-size:0.74rem;${isLast ? 'opacity:0.42' : ''}" ${isLast ? 'disabled' : ''} onclick="moveTeacherClass('${esc(e.code)}','down')" title="Geser ke bawah">⬇️</button>` : ''}
+                <button class="gbtn gbtn-gold gbtn-sm" style="--h:30px;--cap:9px;font-size:0.74rem" onclick="navigator.clipboard?.writeText('${esc(e.code)}').catch(()=>{});this.textContent='✅';audio.play('coin')" title="Salin kode kelas">📋</button>
+                <button class="gbtn gbtn-blue gbtn-sm" style="--h:30px;--cap:9px;font-size:0.74rem" onclick="startRenameTeacherClass('${esc(e.code)}')" title="Ubah nama kelas">✏️</button>
+                ${!isAct ? `<button class="gbtn gbtn-green gbtn-sm" style="--h:30px;--cap:10px;font-size:0.74rem" onclick="selectTeacherClass('${esc(e.code)}');$('#classes-modal')?.remove()">Pilih</button>` : ''}
+                ${entries.length > 1
+                  ? (isDel
+                      ? `<button class="gbtn gbtn-red gbtn-sm" style="--h:30px;--cap:10px;font-size:0.74rem" onclick="deleteTeacherClass('${esc(e.code)}',true)">⚠️ Yakin</button>
+                         <button class="gbtn gbtn-wood gbtn-sm" style="--h:30px;--cap:10px;font-size:0.74rem" onclick="classConfirmDeleteCode='';renderManageClassesContent()">Batal</button>`
+                      : `<button class="gbtn gbtn-red gbtn-sm" style="--h:30px;--cap:9px;font-size:0.74rem" onclick="deleteTeacherClass('${esc(e.code)}')" title="Hapus kelas">🗑️</button>`)
+                  : ''}
+              </div>` : ''}
           </div>`;
       }).join('')}
     </div>
     <form style="border-top:2px solid #dec394;padding-top:10px;display:grid;gap:8px" onsubmit="event.preventDefault();submitTeacherClassAdd()">
       <b style="color:#543211;font-size:0.9rem">➕ Buat Kelas Baru</b>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(180px, 1fr));gap:8px">
         <input class="input-journal" id="newClassLabelInput" maxlength="24" placeholder="Nama Kelas (Contoh: Kelas VII-3)" style="font-size:0.9rem;text-align:left">
         <input class="input-journal" id="newClassCodeInput" maxlength="12" placeholder="Kode (opsional, misal: VII-3)" style="font-size:0.9rem;text-transform:uppercase;text-align:left">
       </div>
@@ -1744,31 +2225,23 @@ async function submitTeacherClassAdd() {
     renderManageClassesContent('Masukkan Nama Kelas (minimal 2 karakter), misal: Kelas 7B.');
     return;
   }
-  try {
-    const res = await mqApi.teacherManageClass({ action: 'add', name: state.name, accountKey: state.accountKey || '', classCode, label });
-    if (!res || !res.ok) {
-      renderManageClassesContent((res && res.error) || 'Gagal membuat kelas baru.');
-      return;
+  classConfirmDeleteCode = '';
+  classRenameCode = '';
+  await runTeacherClassMutation(
+    { action: 'add', classCode, label },
+    {
+      saveNote: 'Tambah Kelas Guru',
+      sound: 'victory',
+      errFallback: 'Gagal membuat kelas baru.',
+      resetScope: true,
+      refetchStudents: true,
+      fallbackUpdater: (entries) => {
+        const newCode = classCode || `KLS-${Math.floor(100 + Math.random() * 900)}`;
+        if (entries.some(e => e.code === newCode)) return { error: `Kode '${newCode}' sudah ada di daftar kelas Anda.` };
+        return { entries: [...entries, { code: newCode, label }], activeCode: newCode };
+      }
     }
-    state.classCode = res.classCode;
-    state.classCodes = res.classCodes;
-  } catch {
-    const entries = state.getClassEntries();
-    const newCode = classCode || `KLS-${Math.floor(100 + Math.random() * 900)}`;
-    if (entries.some(e => e.code === newCode)) {
-      renderManageClassesContent(`Kode '${newCode}' sudah ada di daftar kelas Anda.`);
-      return;
-    }
-    entries.push({ code: newCode, label });
-    state.classCodes = entries;
-    state.classCode = newCode;
-  }
-  teacherDashboardScope = 'active';
-  state.save('Tambah Kelas Guru');
-  audio.play('victory');
-  renderManageClassesContent();
-  if (currentPage === 'teacher') openTeacherDashboard();
-  else render();
+  );
 }
 
 async function deleteTeacherClass(code, confirmed = false) {
@@ -1778,25 +2251,21 @@ async function deleteTeacherClass(code, confirmed = false) {
     return;
   }
   classConfirmDeleteCode = '';
-  try {
-    const res = await mqApi.teacherManageClass({ action: 'delete', name: state.name, accountKey: state.accountKey || '', classCode: code });
-    if (!res || !res.ok) {
-      renderManageClassesContent((res && res.error) || 'Gagal menghapus kelas.');
-      return;
+  classRenameCode = '';
+  await runTeacherClassMutation(
+    { action: 'delete', classCode: code },
+    {
+      saveNote: 'Hapus Kelas Guru',
+      sound: 'click',
+      errFallback: 'Gagal menghapus kelas.',
+      refetchStudents: true,
+      fallbackUpdater: (entries) => {
+        const filtered = entries.filter(e => e.code !== code);
+        if (!filtered.length) return { error: 'Minimal 1 kelas harus tersisa.' };
+        return { entries: filtered, activeCode: state.classCode === code ? filtered[0].code : state.classCode };
+      }
     }
-    state.classCode = res.classCode;
-    state.classCodes = res.classCodes;
-  } catch {
-    let entries = state.getClassEntries().filter(e => e.code !== code);
-    if (!entries.length) return;
-    state.classCodes = entries;
-    if (state.classCode === code) state.classCode = entries[0].code;
-  }
-  state.save('Hapus Kelas Guru');
-  audio.play('click');
-  renderManageClassesContent();
-  if (currentPage === 'teacher') openTeacherDashboard();
-  else render();
+  );
 }
 
 function openStudentDetailModal(usernameKey) {
@@ -2067,18 +2536,27 @@ function renderTeacherDashboard(loaded = false) {
             </div>
           </div>
 
-          <div class="guru-split-bar" style="border-top:2px solid #e7d1a8;padding-top:10px">
-            <div class="guru-toolbar-group">
+          <div class="guru-classes-box">
+            <div class="guru-split-bar" style="gap:8px">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <b style="color:#543211;font-size:0.9rem">🏫 Daftar Kelas Anda (${entries.length})</b>
+                <span style="font-size:0.75rem;color:var(--ink-soft)">Pilih kelas untuk memantau progres siswanya</span>
+              </div>
+              <div class="guru-toolbar-group" style="gap:6px">
+                ${entries.length > 1 ? `<button class="gbtn gbtn-gold gbtn-sm" style="--h:32px;--cap:10px;font-size:0.76rem" onclick="sortTeacherClasses('az')" title="Urutkan kelas otomatis A sampai Z">🔤 Urutkan A-Z</button>` : ''}
+                <button class="gbtn gbtn-green gbtn-sm" style="--h:32px;--cap:10px;font-size:0.76rem" onclick="openManageClassesModal()">⚙️ Kelola / Urut / Tambah</button>
+              </div>
+            </div>
+            <div class="guru-classes-grid">
               ${entries.map(e => `
-                <button class="class-tab-pill ${!isAllScope && state.classCode === e.code ? 'active' : ''}" onclick="selectTeacherClass('${esc(e.code)}')">
-                  🏫 ${esc(e.label)} · <span class="tnum">${esc(e.code)}</span>
+                <button class="class-tab-pill ${!isAllScope && state.classCode === e.code ? 'active' : ''}" onclick="selectTeacherClass('${esc(e.code)}')" title="${esc(e.label)} (${esc(e.code)})">
+                  <span class="class-tab-lbl">🏫 ${esc(e.label)}</span><span class="tnum" style="opacity:0.88;flex:none">· ${esc(e.code)}</span>
                 </button>`).join('')}
               ${entries.length > 1 ? `
-                <button class="class-tab-pill ${isAllScope ? 'active' : ''}" onclick="setTeacherDashboardScope('all')">
-                  📚 Semua Kelas (${entries.length})
+                <button class="class-tab-pill ${isAllScope ? 'active' : ''}" onclick="setTeacherDashboardScope('all')" title="Tampilkan gabungan semua kelas">
+                  <span class="class-tab-lbl">📚 Semua Kelas (${entries.length})</span>
                 </button>` : ''}
             </div>
-            <button class="gbtn gbtn-green gbtn-sm" style="--h:34px;--cap:11px;font-size:0.8rem" onclick="openManageClassesModal()">➕ Kelola / Tambah Kelas</button>
           </div>
 
           <div class="guru-split-bar" style="background:#fff8eb;padding:8px 10px;border-radius:10px;border:1.5px solid #dec394">
@@ -3581,50 +4059,98 @@ function renderResults() {
     </div>`;
 }
 
-// ── PAGE: Shop (Perlengkapan, Kostum & Pet Pendamping) ───────────
-function renderShop() {
-  const cards = shopItems.map(item => {
-    const owned = state.hasItem(item.id);
-    const canBuy = !owned && state.coins >= item.price;
-    const isCosmetic = !!item.slot;
-    const equipped = isCosmetic && state.isEquipped(item.slot, item.id);
-    let actionHtml = '';
-    if (!owned) {
-      actionHtml = `
-        <button class="gbtn gbtn-sm gbtn-full ${canBuy ? 'gbtn-gold' : 'gbtn-wood'}"
-          onclick="${canBuy ? `buyGear('${item.id}',${item.price})` : ''}" ${canBuy ? '' : 'disabled'}>
-          ${canBuy ? 'Beli Item' : `Kurang ${item.price - state.coins} 🪙`}
-        </button>`;
-    } else if (isCosmetic) {
-      actionHtml = `
-        <button class="gbtn gbtn-sm gbtn-full ${equipped ? 'gbtn-green' : 'gbtn-gold'}"
-          onclick="toggleEquipGear('${item.slot}','${item.id}')">
-          ${equipped ? '✅ Dipakai (Lepas)' : '👕 Pakai Sekarang'}
-        </button>`;
-    } else {
-      actionHtml = `<span style="padding:7px;border-radius:8px;background:#dcfce7;color:#15803d;font-weight:700">✅ Aktif di Ekspedisi</span>`;
-    }
+// ── PAGE: Shop (Border Profil, Perlengkapan, Kostum & Pet) ────────
+function renderShopCard(item) {
+  const owned = state.hasItem(item.id);
+  const roleLocked = Boolean(item.forRole && item.forRole !== state.role);
+  const canBuy = !roleLocked && !owned && state.coins >= item.price;
+  const isCosmetic = !!item.slot;
+  const equipped = !roleLocked && isCosmetic && state.isEquipped(item.slot, item.id);
+  let actionHtml = '';
+  if (roleLocked) {
+    actionHtml = `<button class="gbtn gbtn-sm gbtn-full gbtn-wood" disabled>🔒 ${item.forRole === 'teacher' ? 'Eksklusif Guru' : 'Eksklusif Siswa'}</button>`;
+  } else if (!owned) {
+    const buyLbl = item.price === 0 ? '🎁 Klaim Gratis' : (canBuy ? 'Beli Item' : `Kurang ${item.price - state.coins} 🪙`);
+    actionHtml = `
+      <button class="gbtn gbtn-sm gbtn-full ${canBuy ? 'gbtn-gold' : 'gbtn-wood'}"
+        onclick="${canBuy ? `buyGear('${item.id}',${item.price})` : ''}" ${canBuy ? '' : 'disabled'}>
+        ${buyLbl}
+      </button>`;
+  } else if (isCosmetic) {
+    actionHtml = `
+      <button class="gbtn gbtn-sm gbtn-full ${equipped ? 'gbtn-green' : 'gbtn-gold'}"
+        onclick="toggleEquipGear('${item.slot}','${item.id}')">
+        ${equipped ? '✅ Dipakai (Lepas)' : '👕 Pakai Sekarang'}
+      </button>`;
+  } else {
+    actionHtml = `<span style="padding:7px;border-radius:8px;background:#dcfce7;color:#15803d;font-weight:700">✅ Aktif di Ekspedisi</span>`;
+  }
 
-    return `
-      <div class="panel tight shop-card">
-        <span style="font-size:0.75rem;font-weight:700;text-transform:uppercase;color:#0f766e">${item.rarity}${isCosmetic ? ` · ${item.slot.toUpperCase()}` : ''}</span>
-        <div style="font-size:2.4rem">${item.icon}</div>
-        <b style="font-size:1.06rem;color:#543211">${item.name}</b>
-        <p style="font-size:0.85rem;color:var(--ink-soft);flex:1">${item.description}</p>
-        <b style="color:#b45309">🪙 ${item.price} Koin</b>
-        ${actionHtml}
-      </div>`;
-  }).join('');
+  const previewHtml = item.slot === 'border'
+    ? `<div style="display:flex;justify-content:center;padding:10px 0">
+         ${renderAvatarWithBorder({
+           photoUrl: state.photoUrl,
+           name: item.name,
+           role: item.forRole || state.role,
+           borderId: item.id,
+           size: 68
+         })}
+       </div>`
+    : `<div style="font-size:2.4rem">${item.icon}</div>`;
+
+  const roleChip = item.forRole
+    ? `<span class="shop-role-chip ${item.forRole === 'teacher' ? 'guru' : 'siswa'}">${item.forRole === 'teacher' ? '👑 Khusus Guru' : '🎒 Khusus Siswa'}</span>`
+    : `<span style="font-size:0.75rem;font-weight:700;text-transform:uppercase;color:#0f766e">${item.rarity}${isCosmetic ? ` · ${item.slot.toUpperCase()}` : ''}</span>`;
+
+  return `
+    <div class="panel tight shop-card" style="${roleLocked ? 'opacity:0.72' : ''}">
+      ${roleChip}
+      ${previewHtml}
+      <b style="font-size:1.06rem;color:#543211">${item.name}</b>
+      <p style="font-size:0.85rem;color:var(--ink-soft);flex:1">${item.description}</p>
+      <b style="color:#b45309">${item.price === 0 ? '🎁 Gratis (Klaim Akun Guru)' : `🪙 ${item.price} Koin`}</b>
+      ${actionHtml}
+    </div>`;
+}
+
+function renderShop() {
+  const isDev = state.role === 'developer';
+  const isTeacher = state.role === 'teacher';
+  const myBorders = shopItems.filter(x => x.slot === 'border' && x.forRole === (isTeacher ? 'teacher' : 'student'));
+  const otherBorders = shopItems.filter(x => x.slot === 'border' && x.forRole !== (isTeacher ? 'teacher' : 'student'));
+  const gearItems = shopItems.filter(x => x.slot !== 'border');
 
   app().innerHTML = `
     <div class="wrap">
       ${navBar()}
-      <h1 class="gh white" style="font-size:clamp(1.7rem,4vw,2.3rem);margin-bottom:14px">🎒 Toko Perlengkapan, Kostum &amp; Pet</h1>
-      <div class="shop-grid">${cards}</div>
+      <h1 class="gh white" style="font-size:clamp(1.7rem,4vw,2.3rem);margin-bottom:8px">🎒 Toko Kerajaan — Border Profil, Kostum &amp; Pet</h1>
+      ${isDev ? `<div class="panel tight" style="margin-bottom:10px;background:#eef2ff;border-color:#818cf8;color:#312e81;font-weight:700;font-size:0.86rem">🛠️ Mode Developer aktif: Akun Developer tidak memakai border toko agar identitas Developer tetap bersih.</div>` : ''}
+
+      <div class="shop-section-bar">
+        <h2 class="gh white" style="font-size:clamp(1.15rem,2.6vw,1.45rem);margin:0">
+          ${isTeacher ? '👑 Koleksi Border Profil Khusus Guru' : '🎨 Koleksi Border Profil Siswa'}
+        </h2>
+        <span class="badge-pill" style="background:#fffbeb">✨ Tampil di Profil &amp; Chat Global</span>
+      </div>
+      <div class="shop-grid">${myBorders.map(renderShopCard).join('')}</div>
+
+      <div class="shop-section-bar">
+        <h2 class="gh white" style="font-size:clamp(1.15rem,2.6vw,1.45rem);margin:0">🧭 Perlengkapan Misi, Kostum &amp; Pet</h2>
+      </div>
+      <div class="shop-grid">${gearItems.map(renderShopCard).join('')}</div>
+
+      <div class="shop-section-bar">
+        <h2 class="gh white" style="font-size:clamp(1.08rem,2.4vw,1.35rem);margin:0">
+          ${isTeacher ? '🔒 Koleksi Border Khusus Siswa' : '🔒 Koleksi Border Khusus Guru'}
+        </h2>
+      </div>
+      <div class="shop-grid">${otherBorders.map(renderShopCard).join('')}</div>
     </div>`;
 }
 
 function buyGear(id, price) {
+  const item = shopItems.find(x => x.id === id);
+  if (!item || (item.forRole && item.forRole !== state.role)) return;
   if (state.coins < price || state.hasItem(id)) return;
   state.coins -= price;
   state.buyItem(id);
@@ -3707,7 +4233,9 @@ async function renderLeaderboard() {
       <div style="display:grid;gap:14px">
         <div class="panel" style="text-align:center;display:grid;gap:14px">
           <h1 class="gh wood" style="font-size:clamp(1.65rem,3.8vw,2.2rem);margin-bottom:2px">🏆 Papan Peringkat &amp; Podium Juara</h1>
-          <p style="font-size:0.9rem;color:var(--ink-soft)">Skor Peringkat dihitung dari Total Bintang Pulau, Jawaban Benar, dan Kombo Terbaik!</p>
+          <p style="font-size:0.88rem;color:var(--ink-soft)">
+            Rumus Skor Peringkat: <b>(Total Bintang Pulau × 100) + (Jawaban Benar × 15) + (Streak Terbaik × 10)</b> · <span style="color:#9a5b13">🪙 Koin dipakai belanja di Toko (tidak dihitung ke skor peringkat)</span>.
+          </p>
           ${state.classCode ? `
             <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
               <button class="gbtn gbtn-sm ${leaderboardScope === 'class' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="setLeaderboardScope('class')">🏫 Teman Sekelas</button>
@@ -3725,8 +4253,14 @@ async function renderLeaderboard() {
                 return `
                   <div class="podium-col ${rm.cls}">
                     <div style="position:relative;display:inline-block">
-                      <img class="portrait-medallion" style="width:${i === 1 ? 82 : 66}px;height:${i === 1 ? 82 : 66}px" src="${portraitSrcOf(r.photoUrl)}" alt="${esc(r.name)}">
-                      ${pet ? `<span style="position:absolute;right:-6px;bottom:-4px;font-size:1.35rem;filter:drop-shadow(0 2px 3px rgba(0,0,0,0.4))">${pet}</span>` : ''}
+                      ${renderAvatarWithBorder({
+                        photoUrl: r.photoUrl,
+                        name: r.name,
+                        role: 'student',
+                        borderId: r.equipped?.border,
+                        size: i === 1 ? 82 : 66,
+                        extraHtml: pet ? `<span style="position:absolute;right:-6px;bottom:-4px;font-size:1.35rem;z-index:5;filter:drop-shadow(0 2px 3px rgba(0,0,0,0.4))">${pet}</span>` : ''
+                      })}
                     </div>
                     <b style="color:#543211;font-size:1rem">${rm.medal} ${esc(r.name)}${isMe ? ' (Anda)' : ''}</b>
                     <div class="podium-step ${rm.cls} tnum">
@@ -3755,7 +4289,7 @@ async function renderLeaderboard() {
                     <td class="tnum"><b>#${idx + 1}</b></td>
                     <td>
                       <div style="display:flex;align-items:center;gap:8px">
-                        <img src="${portraitSrcOf(r.photoUrl)}" alt="${esc(r.name)}" style="width:28px;height:28px;border-radius:50%;object-fit:cover;border:2px solid #d99b38;flex:none">
+                        ${renderAvatarWithBorder({ photoUrl: r.photoUrl, name: r.name, role: 'student', borderId: r.equipped?.border, size: 38 })}
                         <span>${esc(r.name)}</span>
                         ${isMe ? '<span class="badge-pill" style="font-size:0.72rem;padding:1px 6px">Anda</span>' : ''}
                       </div>
@@ -3817,6 +4351,13 @@ async function refreshGlobalChat(showLoading = false) {
 
 let globalChatWarnMsg = '';
 
+let globalChatSendAs = 'auto';
+
+function isChatSendingAsDeveloper() {
+  if (state.role === 'developer') return true;
+  return Boolean(adminSession.verified && globalChatSendAs !== 'account');
+}
+
 async function sendGlobalChatMessage() {
   const inp = $('#globalChatInput');
   const rawText = (inp?.value || globalChatInputVal || '').trim();
@@ -3829,14 +4370,17 @@ async function sendGlobalChatMessage() {
   globalChatWarnMsg = filtered.flagged
     ? '⚠️ Pesanmu mengandung kata kurang pantas dan telah disensor otomatis! Gunakan bahasa yang sopan.'
     : '';
+  const asDev = isChatSendingAsDeveloper();
   audio.play('click');
   try {
     const d = await mqApi.globalChatSend({
-      name: state.name,
-      accountKey: state.accountKey || '',
-      role: state.role,
+      name: asDev ? (state.role === 'developer' ? 'DevAdmin' : state.name) : state.name,
+      accountKey: asDev ? '__developer__' : (state.accountKey || ''),
+      role: asDev ? 'developer' : state.role,
+      adminCode: adminSession.verified ? adminSession.code : '',
       avatar: state.avatar,
-      photoUrl: state.photoUrl || '',
+      photoUrl: asDev ? '' : (state.photoUrl || ''),
+      border: asDev ? '' : state.getBorderId(),
       text: rawText,
       flagged: filtered.flagged
     });
@@ -3850,7 +4394,7 @@ async function sendGlobalChatMessage() {
 }
 
 async function deleteGlobalChatMessage(msgId) {
-  const isAuthMod = state.role === 'teacher' || adminSession.verified;
+  const isAuthMod = state.role === 'teacher' || state.role === 'developer' || adminSession.verified;
   if (!isAuthMod || !msgId) return;
   audio.play('click');
   try {
@@ -3871,8 +4415,10 @@ async function deleteGlobalChatMessage(msgId) {
 function renderGlobalChatPage() {
   const myKey = String(state.accountKey || state.name || '').trim().toLowerCase();
   const myBaseKey = String(state.name || '').trim().toLowerCase();
-  const canModerate = state.role === 'teacher' || adminSession.verified;
+  const canModerate = state.role === 'teacher' || state.role === 'developer' || adminSession.verified;
+  const sendingAsDev = isChatSendingAsDeveloper();
   const formatRankTag = msg => {
+    if (msg.role === 'developer') return '<span class="gchat-rank-tag developer">🛠️ Developer</span>';
     if (msg.role === 'teacher') return '<span class="gchat-rank-tag teacher">👑 Guru</span>';
     const r = Number(msg.rank || 0);
     if (r === 1) return '<span class="gchat-rank-tag tnum">🥇 #1 Global</span>';
@@ -3906,10 +4452,10 @@ function renderGlobalChatPage() {
             : (globalChatMessages.length
               ? globalChatMessages.map(m => {
                   const isMine = (m.key === myKey) || (m.key === myBaseKey && m.role === state.role);
-                  const cls = m.role === 'teacher' ? 'teacher' : (isMine ? 'mine' : '');
+                  const cls = m.role === 'developer' ? 'developer' : (m.role === 'teacher' ? 'teacher' : (isMine ? 'mine' : ''));
                   return `
                     <div class="gchat-item ${cls}">
-                      <img src="${portraitSrcOf(m.photoUrl)}" alt="${esc(m.name)}" style="width:40px;height:40px;border-radius:50%;object-fit:cover;border:2.5px solid #d99b38;flex:none">
+                      ${renderAvatarWithBorder({ photoUrl: m.photoUrl, name: m.name, role: m.role, borderId: m.border, size: 48 })}
                       <div style="flex:1;min-width:0">
                         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
                           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -3933,11 +4479,21 @@ function renderGlobalChatPage() {
 
         ${globalChatWarnMsg ? `<div style="padding:7px 10px;border-radius:8px;background:#fee2e2;border:1.5px solid #fca5a5;color:#b91c1c;font-size:0.82rem;font-weight:700">${esc(globalChatWarnMsg)}</div>` : ''}
 
+        ${adminSession.verified ? `
+          <div class="gchat-dev-switch">
+            <span>Identitas chat aktif: <b>${sendingAsDev ? '🛠️ Developer' : `${state.role === 'teacher' ? '👑 Guru' : '🎒 Siswa'} (${esc(state.name)})`}</b></span>
+            ${state.role !== 'developer' ? `
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button class="gbtn gbtn-sm ${sendingAsDev ? 'gbtn-gold' : 'gbtn-wood'}" style="--h:28px;--cap:10px;font-size:0.74rem" onclick="globalChatSendAs='developer';renderGlobalChatPage()">🛠️ Developer</button>
+                <button class="gbtn gbtn-sm ${!sendingAsDev ? 'gbtn-gold' : 'gbtn-wood'}" style="--h:28px;--cap:10px;font-size:0.74rem" onclick="globalChatSendAs='account';renderGlobalChatPage()">${state.role === 'teacher' ? '👑 Guru' : '🎒 Siswa'}</button>
+              </div>` : ''}
+          </div>` : ''}
+
         <form style="display:flex;gap:8px;align-items:center" onsubmit="event.preventDefault();sendGlobalChatMessage()">
           <input class="input-journal" id="globalChatInput" maxlength="180" autocomplete="off"
             value="${esc(globalChatInputVal)}"
             oninput="globalChatInputVal=this.value"
-            placeholder="Tulis sapaan sopan dengan teman di sini…"
+            placeholder="${sendingAsDev ? 'Tulis pesan resmi sebagai Developer…' : 'Tulis sapaan sopan dengan teman di sini…'}"
             style="text-align:left;padding:9px 12px;font-size:0.96rem">
           <button class="gbtn gbtn-green gbtn-sm" type="submit">📤 Kirim</button>
         </form>
@@ -4173,27 +4729,70 @@ async function adminRemoveUser(key, confirm = false) {
   }
 }
 
-async function adminGiftCoins(key, delta) {
-  audio.play('coin');
-  await mqApi.adminUpdateUser({ targetKey: key, coinsDelta: delta, adminCode: adminSession.code }).catch(() => {});
-  setAdminStatus(`🪙 Berhasil menambahkan +${delta} koin untuk "${key}".`, true);
+function applyAdminUserEditToSession(targetKey, res) {
+  if (!res || !res.ok || !state.name) return;
+  const tKey = String(targetKey || '').trim().toLowerCase();
+  const myKey = (state.accountKey || state.name).trim().toLowerCase();
+  const rolePrefKey = `${state.role === 'teacher' ? 'guru' : 'siswa'}__${state.name.trim().toLowerCase()}`;
+  const matches = tKey === myKey || tKey === rolePrefKey || (!state.accountKey && tKey === state.name.trim().toLowerCase());
+  if (!matches) return;
+  if (typeof res.coins === 'number') state.coins = res.coins;
+  if (typeof res.classCode === 'string') state.classCode = res.classCode;
+  if (res.role === 'student' || res.role === 'teacher') state.role = res.role;
+  state.saveLocalOnly();
+}
+
+async function runAdminUserUpdate(key, payload, successMsgFn) {
+  let res = null;
+  try {
+    res = await mqApi.adminUpdateUser({ targetKey: key, adminCode: adminSession.code, ...payload });
+  } catch {
+    res = { ok: false, error: 'Gagal terhubung ke database.' };
+  }
+  if (!res || !res.ok) {
+    audio.play('wrong');
+    setAdminStatus(`⚠️ Gagal memperbarui "${key}": ${(res && res.error) || 'Periksa Kode Developer.'}`);
+    return false;
+  }
+  applyAdminUserEditToSession(key, res);
+  setAdminStatus(successMsgFn(res), true);
   await refreshAdminOverview();
+  return true;
+}
+
+async function adminAdjustCoins(key, delta) {
+  audio.play('coin');
+  const sign = delta >= 0 ? `+${delta}` : `${delta}`;
+  await runAdminUserUpdate(
+    key,
+    { coinsDelta: delta },
+    r => `🪙 Koin "${key}" (${sign}) berhasil disimpan → sekarang 🪙 ${r.coins} Koin.`
+  );
 }
 
 async function adminToggleRole(key, nextRole) {
   audio.play('click');
-  await mqApi.adminUpdateUser({ targetKey: key, role: nextRole, adminCode: adminSession.code }).catch(() => {});
-  setAdminStatus(`✅ Peran "${key}" diubah menjadi ${nextRole === 'teacher' ? 'Guru' : 'Siswa'}.`, true);
-  await refreshAdminOverview();
+  await runAdminUserUpdate(
+    key,
+    { role: nextRole },
+    r => `✅ Peran "${key}" diubah menjadi ${r.role === 'teacher' ? 'Guru' : 'Siswa'}.`
+  );
 }
 
-async function adminChangeUserClass(key) {
+async function adminSaveUserRow(key) {
   const cur = (adminOverviewData.users || []).find(u => u.usernameKey === key);
-  const inp = $(`#admCls_${CSS.escape(key)}`)?.value ?? cur?.classCode ?? '';
-  audio.play('click');
-  await mqApi.adminUpdateUser({ targetKey: key, classCode: inp, adminCode: adminSession.code }).catch(() => {});
-  setAdminStatus(`🏫 Kelas "${key}" diperbarui menjadi ${inp || 'Mandiri'}.`, true);
-  await refreshAdminOverview();
+  const escKey = CSS.escape(key);
+  const clsInp = ($(`#admCls_${escKey}`)?.value ?? cur?.classCode ?? '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12);
+  const rawCoins = $(`#admCoins_${escKey}`)?.value;
+  const coinsVal = (rawCoins !== undefined && rawCoins !== '' && Number.isFinite(Number(rawCoins)))
+    ? Math.max(0, Math.floor(Number(rawCoins)))
+    : Math.max(0, Math.floor(Number(cur?.progress?.coins || 0)));
+  audio.play('coin');
+  await runAdminUserUpdate(
+    key,
+    { classCode: clsInp, coinsSet: coinsVal },
+    r => `💾 Data "${key}" berhasil disimpan! (Kelas: ${r.classCode || 'Mandiri'} · 🪙 ${r.coins} Koin)`
+  );
 }
 
 function adminInspectUser(key) {
@@ -4237,14 +4836,21 @@ async function adminRemoveSnakes(did) {
   await refreshAdminOverview();
 }
 
-function adminJumpFeature(targetPage, extraAction = '') {
+function ensureDevSandboxState() {
   if (!state.name) {
     state.applyProgress(Object.assign(state.defaults(), {
-      name: 'DevAdmin', role: 'teacher', classCode: 'DEV-01',
+      accountKey: '__dev_sandbox__',
+      name: 'DevAdmin',
+      role: 'developer',
+      classCode: 'DEV-01',
       classCodes: [{ code: 'DEV-01', label: 'Ruang Uji Developer' }],
       coins: 500
     }));
   }
+}
+
+function adminJumpFeature(targetPage, extraAction = '') {
+  ensureDevSandboxState();
   audio.play('click');
   if (extraAction === 'builder') return openBuilderPage('create');
   if (extraAction === 'teacher') return openTeacherDashboard();
@@ -4254,9 +4860,7 @@ function adminJumpFeature(targetPage, extraAction = '') {
 }
 
 function adminDevSandboxBoost(kind) {
-  if (!state.name) {
-    state.applyProgress(Object.assign(state.defaults(), { name: 'DevAdmin', role: 'teacher', classCode: 'DEV-01' }));
-  }
+  ensureDevSandboxState();
   if (kind === 'coins') {
     state.addCoins(1000);
     setAdminStatus('🎁 +1000 Koin ditambahkan ke sesi uji aktif.', true);
@@ -4287,7 +4891,9 @@ function renderAdminDashboard() {
   const users = d.users || [];
   const teachersCount = users.filter(u => u.role === 'teacher').length;
   const studentsCount = users.filter(u => u.role !== 'teacher').length;
-  const flaggedChatCount = (d.globalChat || []).filter(m => m.flagged).length;
+  const gcAll = d.globalChat || [];
+  const rmsAll = d.rooms || [];
+  const flaggedChatCount = gcAll.filter(m => m.flagged).length;
 
   const filteredUsers = users.filter(u => {
     if (adminUserFilter === 'teacher' && u.role !== 'teacher') return false;
@@ -4307,173 +4913,222 @@ function renderAdminDashboard() {
     const notices = d.notices || [];
     tabBody = `
       <div class="panel" style="display:grid;gap:12px">
-        <h2 style="font-family:var(--f-display);color:#543211;font-size:1.35rem">📢 Terbitkan Update, Larangan &amp; Info Sistem</h2>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px">
-          <select class="input-journal" id="admNoticeCat" onchange="adminNoticeDraft.category=this.value" style="text-align:left;font-size:0.9rem;padding:8px 10px">
-            <option value="update" ${adminNoticeDraft.category === 'update' ? 'selected' : ''}>🆕 Pembaruan / Update</option>
-            <option value="ban" ${adminNoticeDraft.category === 'ban' ? 'selected' : ''}>⛔ Larangan / Tata Tertib</option>
-            <option value="info" ${adminNoticeDraft.category === 'info' ? 'selected' : ''}>📢 Pengumuman Umum</option>
-            <option value="maint" ${adminNoticeDraft.category === 'maint' ? 'selected' : ''}>🛠️ Info Pemeliharaan</option>
-          </select>
-          <input class="input-journal" id="admNoticeTitle" maxlength="80" value="${esc(adminNoticeDraft.title)}"
-            oninput="adminNoticeDraft.title=this.value" placeholder="Judul (mis. Larangan Kata Kasar / Update v38)"
-            style="text-align:left;font-size:0.92rem;padding:8px 10px">
+        <div class="guru-split-bar">
+          <h2 style="font-family:var(--f-display);color:#543211;font-size:1.3rem;margin:0">📢 Terbitkan Update, Larangan &amp; Info Sistem</h2>
+          <span class="badge-pill">Tampil di Login, Lobby &amp; Chat Global</span>
         </div>
-        <textarea class="input-journal" id="admNoticeText" rows="2" maxlength="300"
-          oninput="adminNoticeDraft.text=this.value"
-          placeholder="Isi pengumuman, larangan, atau changelog yang tampil di layar Login, Lobby & Chat Global…"
-          style="text-align:left;font-size:0.92rem;padding:8px 10px">${esc(adminNoticeDraft.text)}</textarea>
-        <div>
-          <button class="gbtn gbtn-green gbtn-sm" onclick="adminPublishNotice()">🚀 Terbitkan Sekarang</button>
+        <div class="admin-sekat">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px">
+            <select class="input-journal" id="admNoticeCat" onchange="adminNoticeDraft.category=this.value" style="text-align:left;font-size:0.9rem;padding:8px 10px">
+              <option value="update" ${adminNoticeDraft.category === 'update' ? 'selected' : ''}>🆕 Pembaruan / Update</option>
+              <option value="ban" ${adminNoticeDraft.category === 'ban' ? 'selected' : ''}>⛔ Larangan / Tata Tertib</option>
+              <option value="info" ${adminNoticeDraft.category === 'info' ? 'selected' : ''}>📢 Pengumuman Umum</option>
+              <option value="maint" ${adminNoticeDraft.category === 'maint' ? 'selected' : ''}>🛠️ Info Pemeliharaan</option>
+            </select>
+            <input class="input-journal" id="admNoticeTitle" maxlength="80" value="${esc(adminNoticeDraft.title)}"
+              oninput="adminNoticeDraft.title=this.value" placeholder="Judul (mis. Larangan Kata Kasar / Update v51)"
+              style="text-align:left;font-size:0.92rem;padding:8px 10px">
+          </div>
+          <textarea class="input-journal" id="admNoticeText" rows="2" maxlength="300"
+            oninput="adminNoticeDraft.text=this.value"
+            placeholder="Isi pengumuman, larangan, atau changelog yang tampil untuk semua siswa &amp; guru…"
+            style="text-align:left;font-size:0.92rem;padding:8px 10px">${esc(adminNoticeDraft.text)}</textarea>
+          <div>
+            <button class="gbtn gbtn-green gbtn-sm" onclick="adminPublishNotice()">🚀 Terbitkan Sekarang</button>
+          </div>
         </div>
       </div>
 
       <div class="panel" style="display:grid;gap:10px">
-        <b style="color:#543211">📋 Daftar Pengumuman &amp; Larangan Aktif (${notices.length})</b>
-        ${notices.map(n => `
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 12px;border-radius:10px;background:#fffdf7;border:2px solid ${n.active ? '#d4b483' : '#cbd5e1'};opacity:${n.active ? 1 : 0.6}">
-            <div style="flex:1;min-width:220px">
-              <b>[${esc(n.category.toUpperCase())}] ${esc(n.title)}</b>
-              <div style="font-size:0.86rem;color:var(--ink-soft)">${esc(n.text)}</div>
-            </div>
-            <div style="display:flex;gap:6px">
-              <button class="gbtn gbtn-sm ${n.active ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminToggleNotice('${esc(n.id)}',${!n.active})">${n.active ? '✅ Aktif' : '⏸️ Nonaktif'}</button>
-              <button class="gbtn gbtn-red gbtn-sm" onclick="adminRemoveNotice('${esc(n.id)}')">🗑️ Hapus</button>
-            </div>
-          </div>`).join('') || '<p style="color:var(--ink-soft)">Belum ada pengumuman sistem. Buat di atas agar tampil untuk semua siswa &amp; guru.</p>'}
+        <div class="guru-split-bar">
+          <b style="color:#543211;font-size:1.05rem">📋 Daftar Pengumuman &amp; Larangan (${notices.length})</b>
+        </div>
+        <div class="admin-sekat">
+          ${notices.map(n => `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 12px;border-radius:10px;background:#fffdf7;border:2px solid ${n.active ? '#d4b483' : '#cbd5e1'};opacity:${n.active ? 1 : 0.65}">
+              <div style="flex:1;min-width:220px">
+                <b>[${esc(n.category.toUpperCase())}] ${esc(n.title)}</b>
+                <div style="font-size:0.86rem;color:var(--ink-soft)">${esc(n.text)}</div>
+              </div>
+              <div style="display:flex;gap:6px">
+                <button class="gbtn gbtn-sm ${n.active ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminToggleNotice('${esc(n.id)}',${!n.active})">${n.active ? '✅ Aktif' : '⏸️ Nonaktif'}</button>
+                <button class="gbtn gbtn-red gbtn-sm" onclick="adminRemoveNotice('${esc(n.id)}')">🗑️ Hapus</button>
+              </div>
+            </div>`).join('') || '<p style="color:var(--ink-soft);margin:0">Belum ada pengumuman sistem. Buat di atas agar tampil untuk semua siswa &amp; guru.</p>'}
+        </div>
       </div>`;
   } else if (adminTab === 'users') {
     tabBody = `
       ${renderAdminSecurityCodesCard(activeTc, activeAc)}
       <div class="panel" style="display:grid;gap:12px">
         <div class="guru-split-bar">
-          <div class="guru-toolbar-group">
-            <button class="gbtn gbtn-sm ${adminUserFilter === 'all' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminUserFilter='all';renderAdminDashboard()">👥 Semua (${users.length})</button>
-            <button class="gbtn gbtn-sm ${adminUserFilter === 'teacher' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminUserFilter='teacher';renderAdminDashboard()">👑 Guru (${teachersCount})</button>
-            <button class="gbtn gbtn-sm ${adminUserFilter === 'student' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminUserFilter='student';renderAdminDashboard()">🎒 Siswa (${studentsCount})</button>
+          <div>
+            <b style="color:#543211;font-size:1.08rem">👥 Manajemen Akun Terdaftar (${users.length})</b>
+            <div style="font-size:0.78rem;color:var(--ink-soft);margin-top:2px">
+              💡 Klik <b>+10🪙</b> / <b>-10🪙</b> untuk ubah koin instan, atau edit <b>Kelas &amp; Koin</b> lalu klik <b>💾 Simpan</b>. (Peringkat Leaderboard dihitung dari ⭐ Bintang, Benar &amp; Streak — bukan Koin).
+            </div>
           </div>
           <input class="input-journal" style="max-width:260px;padding:7px 10px;font-size:0.88rem;text-align:left"
             value="${esc(adminUserSearch)}" oninput="adminUserSearch=this.value;renderAdminDashboard()"
             placeholder="🔍 Cari nama / kode kelas…">
         </div>
+        <div class="admin-sekat">
+          <div class="guru-toolbar-group">
+            <button class="gbtn gbtn-sm ${adminUserFilter === 'all' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminUserFilter='all';renderAdminDashboard()">👥 Semua (${users.length})</button>
+            <button class="gbtn gbtn-sm ${adminUserFilter === 'teacher' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminUserFilter='teacher';renderAdminDashboard()">👑 Guru (${teachersCount})</button>
+            <button class="gbtn gbtn-sm ${adminUserFilter === 'student' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminUserFilter='student';renderAdminDashboard()">🎒 Siswa (${studentsCount})</button>
+          </div>
 
-        <div class="teacher-table-wrap">
-          <table class="teacher-table">
-            <thead>
-              <tr><th>Akun</th><th>Peran</th><th>Kelas</th><th>Status</th><th>Koin &amp; Bintang</th><th>Aksi Developer</th></tr>
-            </thead>
-            <tbody>
-              ${filteredUsers.map(u => {
-                const p = u.progress || {};
-                const stars = Object.values(p.islandStars || {}).reduce((a, o) => a + Object.values(o || {}).reduce((x, y) => x + y, 0), 0);
-                const isTeacher = u.role === 'teacher';
-                const confirming = adminConfirmDeleteKey === u.usernameKey;
-                return `
-                  <tr>
-                    <td>
-                      <div style="display:flex;align-items:center;gap:8px">
-                        <img src="${portraitSrcOf(p.photoUrl)}" alt="${esc(u.name)}" style="width:32px;height:32px;border-radius:50%;object-fit:cover;border:2px solid #d99b38;flex:none">
-                        <div><b>${esc(u.name)}</b><div style="font-size:0.74rem;color:var(--ink-soft)">${esc(u.lastActivity || '-')}</div></div>
-                      </div>
-                    </td>
-                    <td><b>${isTeacher ? '👑 Guru' : '🎒 Siswa'}</b></td>
-                    <td>
-                      <div style="display:flex;gap:4px;align-items:center">
-                        <input class="input-journal" id="admCls_${esc(u.usernameKey)}" value="${esc(u.classCode)}" maxlength="12"
-                          style="width:92px;padding:4px 6px;font-size:0.78rem;text-transform:uppercase">
-                        <button class="gbtn gbtn-wood gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminChangeUserClass('${esc(u.usernameKey)}')">💾</button>
-                      </div>
-                    </td>
-                    <td>${u.online ? '<span style="color:#15803d;font-weight:700">🟢 Online</span>' : '<span style="color:#64748b">⚪ Offline</span>'}</td>
-                    <td class="tnum">🪙 ${p.coins || 0} · ⭐ ${stars}</td>
-                    <td>
-                      <div style="display:flex;gap:5px;flex-wrap:wrap">
-                        <button class="gbtn gbtn-blue gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminInspectUser('${esc(u.usernameKey)}')">🔍 Detail</button>
-                        <button class="gbtn gbtn-gold gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminGiftCoins('${esc(u.usernameKey)}',100)">+100🪙</button>
-                        <button class="gbtn gbtn-wood gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminToggleRole('${esc(u.usernameKey)}','${isTeacher ? 'student' : 'teacher'}')">${isTeacher ? '→Siswa' : '→Guru'}</button>
-                        ${confirming
-                          ? `<button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminRemoveUser('${esc(u.usernameKey)}',true)">⚠️ Yakin</button>
-                             <button class="gbtn gbtn-wood gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminConfirmDeleteKey='';renderAdminDashboard()">Batal</button>`
-                          : `<button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminRemoveUser('${esc(u.usernameKey)}')">🗑️ Hapus</button>`}
-                      </div>
-                    </td>
-                  </tr>`;
-              }).join('') || '<tr><td colspan="6" style="text-align:center;padding:16px">Tidak ada akun cocok dengan filter.</td></tr>'}
-            </tbody>
-          </table>
+          <div class="teacher-table-wrap">
+            <table class="teacher-table">
+              <thead>
+                <tr><th>Akun</th><th>Peran</th><th>Kelas</th><th>Status</th><th>Koin &amp; Bintang</th><th>Aksi Developer</th></tr>
+              </thead>
+              <tbody>
+                ${filteredUsers.map(u => {
+                  const p = u.progress || {};
+                  const stars = Object.values(p.islandStars || {}).reduce((a, o) => a + Object.values(o || {}).reduce((x, y) => x + y, 0), 0);
+                  const isTeacher = u.role === 'teacher';
+                  const confirming = adminConfirmDeleteKey === u.usernameKey;
+                  const uKeyEsc = esc(u.usernameKey);
+                  return `
+                    <tr>
+                      <td>
+                        <div style="display:flex;align-items:center;gap:8px">
+                          <img src="${portraitSrcOf(p.photoUrl)}" alt="${esc(u.name)}" style="width:32px;height:32px;border-radius:50%;object-fit:cover;border:2px solid #d99b38;flex:none">
+                          <div><b>${esc(u.name)}</b><div style="font-size:0.74rem;color:var(--ink-soft)">${esc(u.lastActivity || '-')}</div></div>
+                        </div>
+                      </td>
+                      <td><b>${isTeacher ? '👑 Guru' : '🎒 Siswa'}</b></td>
+                      <td>
+                        <input class="input-journal" id="admCls_${uKeyEsc}" value="${esc(u.classCode)}" maxlength="12"
+                          onkeydown="if(event.key==='Enter')adminSaveUserRow('${uKeyEsc}')"
+                          style="width:94px;padding:5px 7px;font-size:0.8rem;text-transform:uppercase">
+                      </td>
+                      <td>${u.online ? '<span style="color:#15803d;font-weight:700">🟢 Online</span>' : '<span style="color:#64748b">⚪ Offline</span>'}</td>
+                      <td class="tnum">
+                        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+                          <span>🪙</span>
+                          <input class="input-journal tnum" type="number" min="0" max="999999" id="admCoins_${uKeyEsc}"
+                            value="${Number(p.coins || 0)}" onkeydown="if(event.key==='Enter')adminSaveUserRow('${uKeyEsc}')"
+                            style="width:74px;padding:5px 6px;font-size:0.8rem">
+                          <span style="white-space:nowrap">· ⭐ ${stars}</span>
+                        </div>
+                      </td>
+                      <td>
+                        <div style="display:flex;gap:5px;flex-wrap:wrap">
+                          <button class="gbtn gbtn-green gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminSaveUserRow('${uKeyEsc}')" title="Simpan perubahan Kelas &amp; Koin">💾 Simpan</button>
+                          <button class="gbtn gbtn-gold gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminAdjustCoins('${uKeyEsc}',10)" title="Tambah +10 Koin">+10🪙</button>
+                          <button class="gbtn gbtn-wood gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminAdjustCoins('${uKeyEsc}',-10)" title="Kurangi -10 Koin">-10🪙</button>
+                          <button class="gbtn gbtn-blue gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminInspectUser('${uKeyEsc}')">🔍 Detail</button>
+                          <button class="gbtn gbtn-wood gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminToggleRole('${uKeyEsc}','${isTeacher ? 'student' : 'teacher'}')">${isTeacher ? '→Siswa' : '→Guru'}</button>
+                          ${confirming
+                            ? `<button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminRemoveUser('${uKeyEsc}',true)">⚠️ Yakin</button>
+                               <button class="gbtn gbtn-wood gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminConfirmDeleteKey='';renderAdminDashboard()">Batal</button>`
+                            : `<button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminRemoveUser('${uKeyEsc}')">🗑️ Hapus</button>`}
+                        </div>
+                      </td>
+                    </tr>`;
+                }).join('') || '<tr><td colspan="6" style="text-align:center;padding:16px">Tidak ada akun cocok dengan filter.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>`;
   } else if (adminTab === 'moderation') {
-    const gc = d.globalChat || [];
-    const rms = d.rooms || [];
+    const gc = gcAll;
+    const rms = rmsAll;
     const qzs = d.quizzes || [];
     const sds = d.snakesDuels || [];
     tabBody = `
       <div class="panel" style="display:grid;gap:10px">
         <div class="guru-split-bar">
-          <b style="color:#543211">💬 Moderasi Global Chat (${gc.length} pesan · ${flaggedChatCount} terdeteksi sensor)</b>
+          <b style="color:#543211;font-size:1.05rem">💬 Moderasi Global Chat (${gc.length} pesan · ${flaggedChatCount} terdeteksi sensor)</b>
           <button class="gbtn gbtn-red gbtn-sm" onclick="adminWipeAllChat()">🧹 Kosongkan Chat Global</button>
         </div>
-        <div class="global-chat-log" style="max-height:240px">
-          ${gc.map(m => `
-            <div class="gchat-item ${m.flagged ? 'teacher' : ''}">
-              <div style="flex:1">
-                <b>${m.role === 'teacher' ? '👑 ' : ''}${esc(m.name)}</b> <small>(${esc(m.time)})</small>
-                ${m.flagged ? '<span class="gchat-flag-tag">⚠️ Terdeteksi kata tidak pantas</span>' : ''}
-                <div>${esc(m.text)}</div>
-              </div>
-              <button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminDeleteChatMsg('${esc(m.id)}')">🗑️</button>
-            </div>`).join('') || '<p style="color:var(--ink-soft)">Chat global kosong.</p>'}
+        <div class="admin-sekat">
+          <div class="global-chat-log" style="max-height:240px">
+            ${gc.map(m => `
+              <div class="gchat-item ${m.role === 'developer' ? 'developer' : (m.flagged ? 'teacher' : '')}">
+                <div style="flex:1">
+                  <b>${m.role === 'developer' ? '🛠️ ' : (m.role === 'teacher' ? '👑 ' : '')}${esc(m.name)}</b> <small>(${esc(m.time)})</small>
+                  ${m.flagged ? '<span class="gchat-flag-tag">⚠️ Terdeteksi kata tidak pantas</span>' : ''}
+                  <div>${esc(m.text)}</div>
+                </div>
+                <button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:10px;font-size:0.72rem" onclick="adminDeleteChatMsg('${esc(m.id)}')">🗑️</button>
+              </div>`).join('') || '<p style="color:var(--ink-soft);margin:0">Chat global kosong.</p>'}
+          </div>
         </div>
       </div>
 
       <div class="panel" style="display:grid;gap:10px">
-        <b style="color:#543211">🌍 Open World Rooms (${rms.length}) &amp; Meja Ular Tangga (${sds.length})</b>
-        ${rms.map(r => `
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border-radius:8px;background:#fffdf7;border:1.5px solid #dec394">
-            <span><b>Room ${esc(r.roomCode)}</b> · Host: ${esc(r.hostName)} · Siswa: ${r.studentCount}/${r.maxCapacity}</span>
-            <button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminRemoveRoom('${esc(r.roomCode)}')">🗑️ Hapus Room</button>
-          </div>`).join('') || '<p style="font-size:0.85rem;color:var(--ink-soft)">Tidak ada room Open World aktif.</p>'}
-        ${sds.map(s => `
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border-radius:8px;background:#fef3c7;border:1.5px solid #f59e0b">
-            <span>🎲 Meja Ular Tangga <b>${esc(s.roomCode)}</b> (${esc(s.p1Name)} vs ${esc(s.p2Name || 'Menunggu')})</span>
-            <button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminRemoveSnakes('${esc(s.id)}')">🗑️ Tutup</button>
-          </div>`).join('')}
+        <b style="color:#543211;font-size:1.05rem">🌍 Open World Rooms (${rms.length}) &amp; Meja Ular Tangga (${sds.length})</b>
+        <div class="admin-sekat">
+          ${rms.map(r => `
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border-radius:8px;background:#fffdf7;border:1.5px solid #dec394">
+              <span><b>Room ${esc(r.roomCode)}</b> · Host: ${esc(r.hostName)} · Siswa: ${r.studentCount}/${r.maxCapacity}</span>
+              <button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:10px;font-size:0.72rem" onclick="adminRemoveRoom('${esc(r.roomCode)}')">🗑️ Hapus Room</button>
+            </div>`).join('') || '<p style="font-size:0.85rem;color:var(--ink-soft);margin:0">Tidak ada room Open World aktif.</p>'}
+          ${sds.map(s => `
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border-radius:8px;background:#fef3c7;border:1.5px solid #f59e0b">
+              <span>🎲 Meja Ular Tangga <b>${esc(s.roomCode)}</b> (${esc(s.p1Name)} vs ${esc(s.p2Name || 'Menunggu')})</span>
+              <button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:10px;font-size:0.72rem" onclick="adminRemoveSnakes('${esc(s.id)}')">🗑️ Tutup</button>
+            </div>`).join('')}
+        </div>
       </div>
 
       <div class="panel" style="display:grid;gap:10px">
-        <b style="color:#543211">📝 Semua Bank Soal &amp; Kuis Kustom (${qzs.length})</b>
-        ${qzs.map(q => `
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;background:#fffdf7;border:1.5px solid #dec394">
-            <span><b>${esc(q.title)}</b> (${esc(q.quizCode)}) · Oleh ${esc(q.authorName)} · ${(q.questions || []).length} soal</span>
-            <button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:8px;font-size:0.72rem" onclick="adminRemoveQuiz('${esc(q.quizCode)}')">🗑️ Hapus</button>
-          </div>`).join('') || '<p style="font-size:0.85rem;color:var(--ink-soft)">Belum ada kuis kustom.</p>'}
+        <b style="color:#543211;font-size:1.05rem">📝 Semua Bank Soal &amp; Kuis Kustom (${qzs.length})</b>
+        <div class="admin-sekat">
+          ${qzs.map(q => `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;background:#fffdf7;border:1.5px solid #dec394">
+              <span><b>${esc(q.title)}</b> (${esc(q.quizCode)}) · Oleh ${esc(q.authorName)} · ${(q.questions || []).length} soal</span>
+              <button class="gbtn gbtn-red gbtn-sm" style="--h:28px;--cap:10px;font-size:0.72rem" onclick="adminRemoveQuiz('${esc(q.quizCode)}')">🗑️ Hapus</button>
+            </div>`).join('') || '<p style="font-size:0.85rem;color:var(--ink-soft);margin:0">Belum ada kuis kustom.</p>'}
+        </div>
       </div>`;
   } else {
     tabBody = `
-      <div class="panel" style="display:grid;gap:12px">
-        <h2 style="font-family:var(--f-display);color:#543211;font-size:1.35rem">🧪 Akses Cepat Semua Fitur &amp; Alat Uji Developer</h2>
-        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:8px">
-          <button class="gbtn gbtn-gold gbtn-sm" onclick="adminJumpFeature('lobby')">🏠 Lobby Utama</button>
-          <button class="gbtn gbtn-gold gbtn-sm" onclick="adminJumpFeature('hub')">🗺️ Peta 9 Pulau</button>
-          <button class="gbtn gbtn-blue gbtn-sm" onclick="adminJumpFeature('lab')">🔬 9 Lab Peraga</button>
-          <button class="gbtn gbtn-green gbtn-sm" onclick="adminJumpFeature('snakes')">🎲 Ular Tangga 100</button>
-          <button class="gbtn gbtn-red gbtn-sm" onclick="adminJumpFeature('duel')">⚔️ Arena Duel 1v1</button>
-          <button class="gbtn gbtn-gold gbtn-sm" onclick="adminJumpFeature('town')">🌍 Open World Plaza</button>
-          <button class="gbtn gbtn-wood gbtn-sm" onclick="adminJumpFeature('shop')">🎒 Toko Perlengkapan</button>
-          <button class="gbtn gbtn-gold gbtn-sm" onclick="adminJumpFeature('rapor')">📓 Rapor &amp; Sertifikat</button>
-          <button class="gbtn gbtn-gold gbtn-sm" onclick="adminJumpFeature('leaderboard')">🏆 Papan Peringkat</button>
-          <button class="gbtn gbtn-gold gbtn-sm" onclick="adminJumpFeature('escape')">🔐 Escape Room</button>
-          <button class="gbtn gbtn-green gbtn-sm" onclick="adminJumpFeature('market')">⚖️ Simulasi Kasir</button>
-          <button class="gbtn gbtn-blue gbtn-sm" onclick="adminJumpFeature('','builder')">📝 Pembuat Kuis</button>
-          <button class="gbtn gbtn-red gbtn-sm" onclick="adminJumpFeature('','teacher')">👑 Ruang Guru</button>
-          <button class="gbtn gbtn-blue gbtn-sm" onclick="adminJumpFeature('','chat')">💬 Chat Global</button>
-          <button class="gbtn gbtn-green gbtn-sm" onclick="adminJumpFeature('','video')">🎬 Video Opening 3D</button>
+      <div class="panel" style="display:grid;gap:14px">
+        <div class="guru-split-bar">
+          <h2 style="font-family:var(--f-display);color:#543211;font-size:1.35rem;margin:0">🧪 Akses Cepat Semua Fitur &amp; Alat Uji Developer</h2>
+          <span class="badge-pill">Masuk instan sebagai 🛠️ DevAdmin</span>
         </div>
-        <div style="border-top:2px solid #dec394;padding-top:10px;display:flex;gap:8px;flex-wrap:wrap">
-          <button class="gbtn gbtn-gold gbtn-sm" onclick="adminDevSandboxBoost('coins')">🎁 +1000 Koin Sesi Uji</button>
-          <button class="gbtn gbtn-green gbtn-sm" onclick="adminDevSandboxBoost('unlock')">⭐ Buka Semua 45 Stage &amp; Lab</button>
-          <button class="gbtn gbtn-blue gbtn-sm" onclick="adminDevSandboxBoost('export')">📥 Ekspor Backup DB JSON</button>
+
+        <div class="admin-sekat">
+          <b style="color:#7c2d12;font-size:0.92rem">🗺️ Mode Belajar, Peta &amp; Permainan</b>
+          <div class="admin-tools-grid">
+            <button class="gbtn gbtn-gold gbtn-sm" onclick="adminJumpFeature('lobby')">🏠 Lobby Utama</button>
+            <button class="gbtn gbtn-gold gbtn-sm" onclick="adminJumpFeature('hub')">🗺️ Peta 9 Pulau</button>
+            <button class="gbtn gbtn-blue gbtn-sm" onclick="adminJumpFeature('lab')">🔬 9 Lab Peraga</button>
+            <button class="gbtn gbtn-green gbtn-sm" onclick="adminJumpFeature('snakes')">🎲 Ular Tangga 100</button>
+            <button class="gbtn gbtn-red gbtn-sm" onclick="adminJumpFeature('duel')">⚔️ Arena Duel 1v1</button>
+            <button class="gbtn gbtn-gold gbtn-sm" onclick="adminJumpFeature('town')">🌍 Open World Plaza</button>
+            <button class="gbtn gbtn-gold gbtn-sm" onclick="adminJumpFeature('escape')">🔐 Escape Room</button>
+            <button class="gbtn gbtn-green gbtn-sm" onclick="adminJumpFeature('market')">⚖️ Simulasi Kasir</button>
+          </div>
+        </div>
+
+        <div class="admin-sekat">
+          <b style="color:#7c2d12;font-size:0.92rem">🏫 Sosial, Progres, Toko &amp; Pengajaran</b>
+          <div class="admin-tools-grid">
+            <button class="gbtn gbtn-wood gbtn-sm" onclick="adminJumpFeature('shop')">🎒 Toko &amp; Border</button>
+            <button class="gbtn gbtn-gold gbtn-sm" onclick="adminJumpFeature('rapor')">📓 Rapor &amp; Sertifikat</button>
+            <button class="gbtn gbtn-gold gbtn-sm" onclick="adminJumpFeature('leaderboard')">🏆 Papan Peringkat</button>
+            <button class="gbtn gbtn-blue gbtn-sm" onclick="adminJumpFeature('','builder')">📝 Pembuat Kuis</button>
+            <button class="gbtn gbtn-red gbtn-sm" onclick="adminJumpFeature('','teacher')">👑 Ruang Guru</button>
+            <button class="gbtn gbtn-blue gbtn-sm" onclick="adminJumpFeature('','chat')">💬 Chat Global</button>
+            <button class="gbtn gbtn-green gbtn-sm" onclick="adminJumpFeature('','video')">🎬 Video Opening 3D</button>
+          </div>
+        </div>
+
+        <div class="admin-sekat">
+          <b style="color:#7c2d12;font-size:0.92rem">⚙️ Alat Uji Sandbox Developer</b>
+          <div class="guru-toolbar-group">
+            <button class="gbtn gbtn-gold gbtn-sm" onclick="adminDevSandboxBoost('coins')">🎁 +1000 Koin Sesi Uji</button>
+            <button class="gbtn gbtn-green gbtn-sm" onclick="adminDevSandboxBoost('unlock')">⭐ Buka Semua 45 Stage &amp; Lab</button>
+            <button class="gbtn gbtn-blue gbtn-sm" onclick="adminDevSandboxBoost('export')">📥 Ekspor Backup DB JSON</button>
+          </div>
         </div>
       </div>`;
   }
@@ -4491,7 +5146,7 @@ function renderAdminDashboard() {
             <button class="gbtn gbtn-red gbtn-sm" onclick="lockAdminSession()">🔒 Kunci Admin</button>
           </div>
         </header>`}
-      <div style="display:grid;gap:12px">
+      <div style="display:grid;gap:14px">
         <div class="panel" style="display:grid;gap:12px">
           <div class="guru-split-bar">
             <div>
@@ -4506,21 +5161,34 @@ function renderAdminDashboard() {
             </div>
           </div>
 
-          <div class="guru-split-bar" style="background:#fff8eb;padding:8px 10px;border-radius:10px;border:1.5px solid #dec394">
-            <div class="guru-toolbar-group">
-              <button class="gbtn gbtn-sm ${adminTab === 'notices' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminTab='notices';setAdminStatus('',true);renderAdminDashboard()">📢 Update &amp; Larangan (${(d.notices || []).length})</button>
-              <button class="gbtn gbtn-sm ${adminTab === 'users' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminTab='users';setAdminStatus('',true);renderAdminDashboard()">👥 Akun Guru &amp; Siswa (${users.length})</button>
-              <button class="gbtn gbtn-sm ${adminTab === 'moderation' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminTab='moderation';setAdminStatus('',true);renderAdminDashboard()">💬 Moderasi &amp; Room</button>
-              <button class="gbtn gbtn-sm ${adminTab === 'tools' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminTab='tools';setAdminStatus('',true);renderAdminDashboard()">🧪 Semua Menu &amp; Tools</button>
+          <div class="admin-kpi-grid">
+            <button type="button" class="admin-kpi-tile clickable" onclick="adminTab='users';setAdminStatus('',true);renderAdminDashboard()" title="Klik untuk edit Kode Guru">
+              <span class="admin-kpi-lbl">🔑 Kode Akses Guru</span>
+              <span class="admin-kpi-val tnum">${esc(activeTc)}</span>
+            </button>
+            <button type="button" class="admin-kpi-tile clickable" onclick="adminTab='users';setAdminStatus('',true);renderAdminDashboard()" title="Klik untuk edit Kode Developer">
+              <span class="admin-kpi-lbl">🛡️ Kode Developer</span>
+              <span class="admin-kpi-val tnum">${esc(activeAc)}</span>
+            </button>
+            <div class="admin-kpi-tile">
+              <span class="admin-kpi-lbl">👥 Akun Terdaftar</span>
+              <span class="admin-kpi-val tnum">👑 ${teachersCount} Guru · 🎒 ${studentsCount} Siswa</span>
             </div>
-            <div class="guru-toolbar-group">
-              <button class="gbtn gbtn-blue gbtn-sm" onclick="adminTab='users';setAdminStatus('',true);renderAdminDashboard()" title="Klik untuk kelola Kode Guru &amp; Developer">🔑 Guru: ${esc(activeTc)} · 🛡️ Dev: ${esc(activeAc)}</button>
-              <span class="badge-pill tnum">👑 ${teachersCount} Guru · 🎒 ${studentsCount} Siswa</span>
+            <div class="admin-kpi-tile">
+              <span class="admin-kpi-lbl">🌐 Aktivitas Live</span>
+              <span class="admin-kpi-val tnum">💬 ${gcAll.length} Chat · 🌍 ${rmsAll.length} Room</span>
             </div>
           </div>
 
+          <div class="admin-tabs-grid">
+            <button class="gbtn gbtn-sm ${adminTab === 'notices' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminTab='notices';setAdminStatus('',true);renderAdminDashboard()">📢 Update &amp; Info (${(d.notices || []).length})</button>
+            <button class="gbtn gbtn-sm ${adminTab === 'users' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminTab='users';setAdminStatus('',true);renderAdminDashboard()">👥 Akun (${users.length})</button>
+            <button class="gbtn gbtn-sm ${adminTab === 'moderation' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminTab='moderation';setAdminStatus('',true);renderAdminDashboard()">💬 Moderasi &amp; Room</button>
+            <button class="gbtn gbtn-sm ${adminTab === 'tools' ? 'gbtn-gold' : 'gbtn-wood'}" onclick="adminTab='tools';setAdminStatus('',true);renderAdminDashboard()">🧪 Menu &amp; Tools</button>
+          </div>
+
           ${adminStatusMsg ? `<div id="adminStatusBanner" style="padding:8px 12px;border-radius:9px;background:#ecfdf5;border:1.5px solid #16a34a;color:#14532d;font-weight:700;font-size:0.86rem">${esc(adminStatusMsg)}</div>` : ''}
-          ${adminLoading ? '<p style="text-align:center;color:var(--ink-soft)">Memuat seluruh data sistem…</p>' : ''}
+          ${adminLoading ? '<p style="text-align:center;color:var(--ink-soft);margin:0">Memuat seluruh data sistem…</p>' : ''}
         </div>
         ${tabBody}
       </div>
@@ -4705,7 +5373,7 @@ function renderRapor() {
       ${navBar()}
       <div class="rapor-grid">
         <div class="panel" style="text-align:center;display:grid;justify-items:center;gap:8px">
-          ${explorerImg('portrait-card')}
+          ${renderAvatarWithBorder({ photoUrl: state.photoUrl, name: state.name, role: state.role, borderId: state.getBorderId(), size: 112 })}
           <h2 style="font-family:var(--f-display);color:#543211">${esc(state.name)}</h2>
           <b style="color:#0d9488">${state.role === 'teacher' ? 'Akun Guru' : state.rank.name}</b>
           <small style="color:var(--ink-soft)">
@@ -4856,7 +5524,7 @@ window.addEventListener('pagehide', () => {
       }
     }
   } catch {}
-  if (!state.name) return;
+  if (!state.name || state.accountKey === '__dev_sandbox__' || state.role === 'developer') return;
   try {
     if (window.mqApi?.isFirebaseReady?.()) {
       window.mqApi.pingPresence?.({ name: state.name, accountKey: state.accountKey || '', role: state.role || '', online: false, page: '' });
@@ -4870,6 +5538,7 @@ window.addEventListener('pagehide', () => {
 });
 
 document.addEventListener('visibilitychange', () => {
+  audio.handleVisibilityChange(document.hidden);
   if (!document.hidden && state.name) sendPresenceHeartbeat(true);
 });
 

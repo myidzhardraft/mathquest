@@ -333,20 +333,23 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   flex: none;
 }
 
-/* ── Top Expedition Navigation Bar (Streamlined, No Duplicates) ──── */
+/* ── Top Expedition Navigation Bar (Streamlined, Aligned) ────────── */
 .nav-shell {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 12px;
   flex-wrap: wrap;
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
 .nav-left, .nav-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-wrap: wrap;
+}
+.nav-right {
+  margin-left: auto;
 }
 .auth-tabs {
   display: grid;
@@ -455,8 +458,8 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
 }
 .avatar-cam-tag {
   position: absolute;
-  right: -4px;
-  bottom: -4px;
+  right: 0;
+  bottom: 0;
   width: 26px;
   height: 26px;
   border-radius: 50%;
@@ -466,6 +469,142 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   place-items: center;
   font-size: 0.78rem;
   box-shadow: 0 2px 4px rgba(0, 0, 0, 0.35);
+  z-index: 6;
+}
+
+/* ── Profile Borders (Ornate MLBB Frames — Isolated from Info & Developer) ── */
+.mq-avatar-frame {
+  position: relative;
+  width: var(--av-size, 76px);
+  height: var(--av-size, 76px);
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  padding: 4px;
+  box-sizing: border-box;
+  overflow: visible;
+}
+.mq-avatar-frame.has-ml {
+  padding: 0;
+  background: transparent;
+  margin: calc(var(--av-size, 76px) * 0.13);
+}
+.mq-avatar-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+  background: #0f3f59;
+  border: 1.5px solid rgba(255, 255, 255, 0.78);
+  position: relative;
+  z-index: 1;
+}
+.mq-avatar-frame.has-ml .mq-avatar-img {
+  width: 82%;
+  height: 82%;
+  border: 1.5px solid rgba(255, 255, 255, 0.88);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
+}
+.mq-avatar-ml-svg {
+  position: absolute;
+  left: -22%;
+  top: -22%;
+  width: 144%;
+  height: 144%;
+  pointer-events: none;
+  z-index: 3;
+  overflow: visible;
+}
+.mq-avatar-crest {
+  position: absolute;
+  top: -5px;
+  left: -5px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #fffbeb;
+  border: 2px solid #78350f;
+  display: grid;
+  place-items: center;
+  font-size: 0.78rem;
+  line-height: 1;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.38);
+  z-index: 4;
+  pointer-events: none;
+}
+.mq-avatar-crest.sm {
+  top: -4px;
+  left: -4px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 2px;
+  border-width: 1.5px;
+  font-size: 0.62rem;
+}
+
+/* Developer ring (clean, zero ornate shop frame) */
+.mq-border-developer {
+  background: linear-gradient(135deg, #4338ca, #818cf8);
+  box-shadow: 0 2px 6px rgba(67, 56, 202, 0.28);
+}
+
+/* Aura glows per tier on ornate MLBB frames */
+.mq-border-default-student .mq-avatar-ml-svg { filter: drop-shadow(0 2px 3px rgba(77, 44, 15, 0.45)); }
+.mq-border-default-guru .mq-avatar-ml-svg { filter: drop-shadow(0 2px 5px rgba(153, 27, 27, 0.5)); }
+.mq-border-ocean .mq-avatar-ml-svg { filter: drop-shadow(0 0 6px rgba(14, 165, 233, 0.68)); }
+.mq-border-emerald .mq-avatar-ml-svg { filter: drop-shadow(0 0 6px rgba(16, 185, 129, 0.68)); }
+.mq-border-sakura .mq-avatar-ml-svg {
+  filter: drop-shadow(0 0 6px rgba(244, 114, 182, 0.75));
+  animation: mqBorderPulse 2.8s ease-in-out infinite;
+}
+.mq-border-flame .mq-avatar-ml-svg {
+  filter: drop-shadow(0 0 8px rgba(249, 115, 22, 0.85));
+  animation: mqBorderPulse 2.1s ease-in-out infinite;
+}
+.mq-border-cosmos .mq-avatar-ml-svg {
+  filter: drop-shadow(0 0 9px rgba(139, 92, 246, 0.88));
+  animation: mqBorderPulse 2.5s ease-in-out infinite;
+}
+.mq-border-guru-royal .mq-avatar-ml-svg { filter: drop-shadow(0 0 7px rgba(234, 179, 8, 0.78)); }
+.mq-border-guru-sage .mq-avatar-ml-svg { filter: drop-shadow(0 0 7px rgba(59, 130, 246, 0.72)); }
+.mq-border-guru-sovereign .mq-avatar-ml-svg {
+  filter: drop-shadow(0 0 10px rgba(251, 191, 36, 0.94));
+  animation: mqBorderPulse 2.2s ease-in-out infinite;
+}
+
+@keyframes mqBorderPulse {
+  0%, 100% { filter: drop-shadow(0 0 6px rgba(251, 191, 36, 0.55)) brightness(1); transform: scale(1); }
+  50% { filter: drop-shadow(0 0 11px rgba(253, 224, 71, 0.92)) brightness(1.09); transform: scale(1.03); }
+}
+
+.shop-section-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 18px 0 10px;
+}
+.shop-role-chip {
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  align-self: center;
+}
+.shop-role-chip.guru {
+  background: #fee2e2;
+  color: #991b1b;
+  border: 1.5px solid #f87171;
+}
+.shop-role-chip.siswa {
+  background: #e0f2fe;
+  color: #0369a1;
+  border: 1.5px solid #38bdf8;
 }
 .global-chat-log {
   max-height: 410px;
@@ -491,6 +630,10 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   background: #fef9c3;
   border-color: #eab308;
 }
+.gchat-item.developer {
+  background: #eef2ff;
+  border-color: #818cf8;
+}
 .gchat-rank-tag {
   display: inline-flex;
   align-items: center;
@@ -502,6 +645,94 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
 }
 .gchat-rank-tag.teacher {
   color: #b91c1c;
+}
+.gchat-rank-tag.developer {
+  color: #3730a3;
+  background: #e0e7ff;
+  border: 1px solid #a5b4fc;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+.gchat-dev-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: #eef2ff;
+  border: 1.5px solid #a5b4fc;
+  font-size: 0.82rem;
+  color: #312e81;
+}
+
+/* ── Admin / Developer Dashboard Sekat Layout ───────────────────── */
+.admin-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 2px solid #e7d1a8;
+}
+.admin-kpi-tile {
+  background: #fffaf0;
+  border: 2px solid #dec394;
+  border-radius: 10px;
+  padding: 9px 11px;
+  display: grid;
+  gap: 3px;
+  text-align: left;
+}
+.admin-kpi-tile.clickable {
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+.admin-kpi-tile.clickable:hover {
+  transform: translateY(-1px);
+  border-color: #d99b38;
+}
+.admin-kpi-lbl {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--ink-soft);
+}
+.admin-kpi-val {
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: #543211;
+  word-break: break-word;
+}
+.admin-tabs-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 2px solid #e7d1a8;
+}
+.admin-tabs-grid .gbtn {
+  width: 100%;
+  justify-content: center;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+.admin-sekat {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 2px solid #e7d1a8;
+}
+.admin-tools-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 8px;
+}
+@media (max-width: 820px) {
+  .admin-kpi-grid, .admin-tabs-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .gchat-flag-tag {
   font-size: 0.72rem;
@@ -1619,13 +1850,29 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   align-items: center;
   gap: 8px;
 }
+.guru-classes-box {
+  background: #fff8eb;
+  border: 1.5px solid #dec394;
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 10px;
+}
+.guru-classes-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
+}
 .class-tab-pill {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  min-height: 38px;
-  height: 38px;
-  padding: 5px 6px 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  height: 40px;
+  padding: 5px 4px 8px;
   border-style: solid;
   border-width: 0 16px;
   border-image: url('assets/btn-wood.png') 0 145 fill / 0 16px / 0 stretch;
@@ -1633,14 +1880,25 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   color: #fff;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
   font-weight: 700;
-  font-size: 0.84rem;
+  font-size: 0.82rem;
   white-space: nowrap;
   cursor: pointer;
+}
+.class-tab-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 .class-tab-pill.active {
   border-image: url('assets/btn-gold.png') 0 145 fill / 0 14px / 0 stretch;
   color: #3f2205;
   text-shadow: 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+@media (max-width: 600px) {
+  .guru-classes-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* ── Print Sheet (Sertifikat & Rapor PDF) ────────────────────────── */
@@ -1736,6 +1994,7 @@ body[data-scene="arena"] #backdrop { background-image: url('assets/bg-arena.jpg'
   .nav-shell { gap: 6px; }
   .nav-left, .nav-right { gap: 5px; }
   .portrait-medallion { width: 54px; height: 54px; }
+  .mq-avatar-lobby { width: 62px; height: 62px; }
   .input-journal { font-size: max(16px, 0.96rem) !important; padding: 8px 10px; }
   .lobby-grid, .opts-grid { grid-template-columns: 1fr; }
   .stat-tiles { grid-template-columns: repeat(2, 1fr); }

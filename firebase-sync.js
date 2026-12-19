@@ -462,7 +462,7 @@
           classCodes: targetRole === 'teacher' && effCc ? [{ code: effCc, label: 'Kelas Utama' }] : [],
           coins: 0, totalCorrect: 0, totalAnswered: 0, topicStats: {}, modesPlayed: {},
           labsVisited: [], islandStars: {}, inventory: [],
-          equipped: { hat: '', cape: '', pet: '' },
+          equipped: { hat: '', cape: '', pet: '', border: '' },
           badges: [], currentStreak: 0, bestStreak: 0, blitzBest: 0,
           escapeCleared: [], marketServed: 0, marketBest: 0, customCleared: []
         };
@@ -1481,7 +1481,7 @@
       return { ok: true, classCode: cc };
     },
 
-    async teacherManageClass({ action, name, accountKey = '', classCode, label }) {
+    async teacherManageClass({ action, name, accountKey = '', classCode, label, direction = '', sortMode = '', orderedCodes = null }) {
       const cleanAcc = String(accountKey || '').trim().toLowerCase();
       const baseKey = String(name || '').trim().toLowerCase();
       const cc = cleanCode(classCode);
@@ -1491,7 +1491,7 @@
         return (await apiJson('/api/teacher/classes', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action, name, accountKey: cleanAcc, classCode: cc, label: lbl })
+          body: JSON.stringify({ action, name, accountKey: cleanAcc, classCode: cc, label: lbl, direction, sortMode, orderedCodes })
         })).data;
       }
       const found = await resolveUserDocForRole(name, 'teacher', cleanAcc);
@@ -1517,8 +1517,51 @@
         if (!entries.some(e => e.code === cc)) return { ok: false, error: 'Kode Kelas tidak dimiliki akun ini.' };
         activeCc = cc;
       } else if (action === 'rename') {
+        if (!entries.some(e => e.code === cc)) return { ok: false, error: 'Kode Kelas tidak ditemukan.' };
         if (lbl.length < 2) return { ok: false, error: 'Nama kelas minimal 2 karakter.' };
         entries = entries.map(e => (e.code === cc ? { code: e.code, label: lbl } : e));
+      } else if (action === 'move') {
+        const idx = entries.findIndex(e => e.code === cc);
+        if (idx < 0) return { ok: false, error: 'Kode Kelas tidak ditemukan.' };
+        const swapIdx = direction === 'up' ? idx - 1 : (direction === 'down' ? idx + 1 : -1);
+        if (swapIdx >= 0 && swapIdx < entries.length) {
+          const tmp = entries[idx];
+          entries[idx] = entries[swapIdx];
+          entries[swapIdx] = tmp;
+        }
+      } else if (action === 'sort') {
+        const nat = (a, b) => {
+          const pa = String(a || '').split(/(\d+)/), pb = String(b || '').split(/(\d+)/);
+          for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+            const x = pa[i] || '', y = pb[i] || '';
+            if (x === y) continue;
+            if (/^\d+$/.test(x) && /^\d+$/.test(y)) {
+              const d = Number(x) - Number(y);
+              if (d) return d;
+            } else {
+              const c = x.localeCompare(y, 'id', { sensitivity: 'base' });
+              if (c) return c;
+            }
+          }
+          return 0;
+        };
+        entries = [...entries].sort((a, b) => {
+          if (sortMode === 'za') return nat(b.label, a.label) || nat(b.code, a.code);
+          if (sortMode === 'code') return nat(a.code, b.code) || nat(a.label, b.label);
+          return nat(a.label, b.label) || nat(a.code, b.code);
+        });
+      } else if (action === 'reorder' && Array.isArray(orderedCodes)) {
+        const byCode = new Map(entries.map(e => [e.code, e]));
+        const nextList = [];
+        orderedCodes.forEach(rawC => {
+          const k = cleanCode(rawC);
+          if (byCode.has(k)) {
+            nextList.push(byCode.get(k));
+            byCode.delete(k);
+          }
+        });
+        byCode.forEach(v => nextList.push(v));
+        entries = nextList;
       } else if (action === 'delete') {
         if (entries.length <= 1) return { ok: false, error: 'Minimal harus ada 1 kelas aktif.' };
         entries = entries.filter(e => e.code !== cc);
@@ -1627,11 +1670,14 @@
       ]);
       const scored = [];
       const photoMap = {};
+      const borderMap = {};
       uSnap.forEach(doc => {
         const d = doc.data() || {};
         const key = String(doc.id).toLowerCase();
         const p = d.progress || {};
+        const eq = (p && typeof p.equipped === 'object') ? p.equipped : {};
         if (p.photoUrl) photoMap[key] = String(p.photoUrl);
+        borderMap[key] = String(eq.border || '');
         if (d.role === 'student') {
           const stars = calcStars(p);
           const cor = Number(p.totalCorrect || 0);
@@ -1647,15 +1693,17 @@
       cSnap.forEach(doc => {
         const d = doc.data() || {};
         const uk = String(d.accountKey || d.key || '').toLowerCase();
-        const isTeacher = d.role === 'teacher';
+        const msgRole = d.role === 'developer' ? 'developer' : (d.role === 'teacher' ? 'teacher' : 'student');
+        const resolvedBorder = Object.prototype.hasOwnProperty.call(borderMap, uk) ? borderMap[uk] : String(d.border || '');
         msgs.push({
           id: d.id || doc.id,
           key: uk,
           name: d.name || 'Penjelajah',
-          role: isTeacher ? 'teacher' : 'student',
+          role: msgRole,
           avatar: d.avatar || 'penjelajah',
           photoUrl: photoMap[uk] || d.photoUrl || '',
-          rank: isTeacher ? 0 : (rankMap[uk] || Number(d.rank || 0)),
+          border: msgRole === 'developer' ? '' : resolvedBorder,
+          rank: msgRole === 'student' ? (rankMap[uk] || Number(d.rank || 0)) : 0,
           text: d.text || '',
           flagged: !!d.flagged,
           time: d.time || '',
@@ -1676,18 +1724,21 @@
       const rawText = String(payload.text || '').trim().slice(0, 180);
       if (!name || !rawText) return { ok: false, error: 'Pesan tidak boleh kosong.' };
       const filtered = filterChatMsg(rawText);
+      const wantDev = payload.role === 'developer' && (await verifyAdminCode(payload.adminCode));
+      const chatRole = wantDev ? 'developer' : (payload.role === 'teacher' ? 'teacher' : 'student');
       const cleanAcc = String(payload.accountKey || '').trim().toLowerCase();
-      const key = cleanAcc || name.toLowerCase();
+      const key = wantDev ? '__developer__' : (cleanAcc || name.toLowerCase());
       const mid = `gc${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
       const docData = {
         id: mid,
         key,
         accountKey: key,
-        name,
-        role: payload.role === 'teacher' ? 'teacher' : 'student',
+        name: wantDev ? (name || 'Developer') : name,
+        role: chatRole,
         avatar: String(payload.avatar || 'penjelajah'),
         photoUrl: String(payload.photoUrl || '').slice(0, 40000),
-        rank: Number(payload.rank || 0),
+        border: chatRole === 'developer' ? '' : String(payload.border || '').slice(0, 40),
+        rank: chatRole === 'student' ? Number(payload.rank || 0) : 0,
         text: filtered.text,
         flagged: Boolean(payload.flagged || filtered.flagged),
         time: new Date().toTimeString().slice(0, 5),
@@ -1838,20 +1889,25 @@
       return { ok: true };
     },
 
-    async adminUpdateUser({ targetKey, coinsDelta, classCode, role, adminCode }) {
+    async adminUpdateUser({ targetKey, coinsDelta, coinsSet, classCode, role, adminCode }) {
       if (!fbReady) {
         return (await apiJson('/api/admin/update_user', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ targetKey, coinsDelta, classCode, role, adminCode })
+          body: JSON.stringify({ targetKey, coinsDelta, coinsSet, classCode, role, adminCode })
         })).data;
       }
-      if (!(await verifyAdminCode(adminCode))) return { ok: false, error: 'Akses ditolak.' };
-      const ref = fbDb.collection('mq_users').doc(String(targetKey || '').toLowerCase());
-      const doc = await ref.get();
-      if (!doc.exists) return { ok: false, error: 'Akun tidak ditemukan.' };
+      if (!(await verifyAdminCode(adminCode))) return { ok: false, error: 'Akses ditolak. Kode Developer tidak valid.' };
+      const rawKey = String(targetKey || '').trim();
+      let ref = fbDb.collection('mq_users').doc(rawKey);
+      let doc = await ref.get();
+      if (!doc.exists && rawKey !== rawKey.toLowerCase()) {
+        ref = fbDb.collection('mq_users').doc(rawKey.toLowerCase());
+        doc = await ref.get();
+      }
+      if (!doc.exists) return { ok: false, error: 'Akun tidak ditemukan di database.' };
       const d = doc.data() || {};
       const prog = Object.assign({}, d.progress || {});
-      const upd = {};
+      const upd = { updatedAt: Math.floor(Date.now() / 1000) };
       if (role === 'student' || role === 'teacher') {
         upd.role = role;
         prog.role = role;
@@ -1861,12 +1917,20 @@
         upd.classCode = cc;
         prog.classCode = cc;
       }
-      if (Number(coinsDelta)) {
-        prog.coins = Math.max(0, Number(prog.coins || 0) + Number(coinsDelta));
+      const hasExact = coinsSet !== undefined && coinsSet !== null && coinsSet !== '' && Number.isFinite(Number(coinsSet));
+      if (hasExact) {
+        prog.coins = Math.max(0, Math.floor(Number(coinsSet)));
+      } else if (Number(coinsDelta)) {
+        prog.coins = Math.max(0, Math.floor(Number(prog.coins || 0) + Number(coinsDelta)));
       }
       upd.progress = prog;
       await ref.update(upd);
-      return { ok: true };
+      return {
+        ok: true,
+        coins: Number(prog.coins || 0),
+        classCode: cleanCode(prog.classCode || upd.classCode || d.classCode || ''),
+        role: upd.role || d.role || prog.role || 'student'
+      };
     },
 
     async adminSaveNotice({ id, category, title, text, active = true, adminCode }) {

@@ -270,6 +270,14 @@ window.GAME_DATA = {
   ],
 
   shopItems: [
+    { id: 'border-ocean', name: 'Bingkai Samudra Trisula', icon: '🌊', price: 80, type: 'border', slot: 'border', forRole: 'student', borderClass: 'mq-border-ocean', rarity: 'common', description: 'Border Mobile Legends bertaji karang bergerigi, ombak biru & permata trisula!' },
+    { id: 'border-emerald', name: 'Bingkai Teratai Zamrud', icon: '🌿', price: 120, type: 'border', slot: 'border', forRole: 'student', borderClass: 'mq-border-emerald', rarity: 'rare', description: 'Border bunga teratai & sulur daun zamrud berukir emas — tampil anggun di Profil & Chat!' },
+    { id: 'border-sakura', name: 'Bingkai Bunga Sakura', icon: '🌸', price: 150, type: 'border', slot: 'border', forRole: 'student', borderClass: 'mq-border-sakura', rarity: 'rare', description: 'Border kelopak bunga sakura merah muda & ukiran rose-gold bergaya Mobile Legends!' },
+    { id: 'border-flame', name: 'Bingkai Naga Bergerigi', icon: '🔥', price: 180, type: 'border', slot: 'border', forRole: 'student', borderClass: 'mq-border-flame', rarity: 'epic', description: 'Border bilah duri api bergerigi tajam & tanduk naga merah-emas sang juara arena!' },
+    { id: 'border-cosmos', name: 'Bingkai Sayap Galaksi', icon: '🌌', price: 260, type: 'border', slot: 'border', forRole: 'student', borderClass: 'mq-border-cosmos', rarity: 'legendary', description: 'Border bersayap kosmos & bintang kristal legendaris di Profil, Podium & Chat Global!' },
+    { id: 'border-guru-royal', name: 'Bingkai Mahkota Pendidik', icon: '👑', price: 0, type: 'border', slot: 'border', forRole: 'teacher', borderClass: 'mq-border-guru-royal', rarity: 'Khusus Guru', description: 'Border eksklusif akun Guru dengan mahkota emas kerajaan, ukiran bergerigi & batu rubi!' },
+    { id: 'border-guru-sage', name: 'Bingkai Astrolab Safir', icon: '📜', price: 100, type: 'border', slot: 'border', forRole: 'teacher', borderClass: 'mq-border-guru-sage', rarity: 'Khusus Guru', description: 'Border roda bergerigi astrolab emas & kelopak bunga iris safir khusus cendekiawan Guru!' },
+    { id: 'border-guru-sovereign', name: 'Bingkai Surya Mahaguru', icon: '☀️', price: 180, type: 'border', slot: 'border', forRole: 'teacher', borderClass: 'mq-border-guru-sovereign', rarity: 'Khusus Guru', description: 'Border tertinggi khusus Guru dengan sinar surya bergerigi, sayap zamrud-emas & diadem!' },
     { id: 'compass-brass', name: 'Kompas Kuningan', icon: '🧭', price: 100, type: 'tool', rarity: 'common', description: 'Kompas andalan navigator. Menambah +10 Koin ekstra setiap selesai misi!' },
     { id: 'spyglass', name: 'Teropong Analisis', icon: '🔭', price: 200, type: 'skill', rarity: 'rare', description: 'Membuka tombol Hapus 2 Jawaban Salah (1x per tantangan).' },
     { id: 'lantern-reef', name: 'Lentera Terumbu', icon: '🏮', price: 250, type: 'blitz', rarity: 'rare', description: 'Menambah +15 detik waktu ekstra di Mode Blitz!' },
