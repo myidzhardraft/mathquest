@@ -22,6 +22,7 @@ class AudioManager {
     // Selalu aktif (tidak di-mute) setiap kali halaman di-refresh
     this.muted = false;
     this._justUnlockedAt = 0;
+    this._autoResumeTried = false;
     try { localStorage.removeItem('mq_muted'); } catch {}
     this.unlockBound = false;
     this._syncDomState();
@@ -88,7 +89,12 @@ class AudioManager {
   _canAttemptResume(fromGesture = false) {
     if (fromGesture) return true;
     const ua = typeof navigator !== 'undefined' ? navigator.userActivation : null;
-    return Boolean(ua && (ua.isActive || ua.hasBeenActive));
+    if (ua && (ua.isActive || ua.hasBeenActive)) return true;
+    if (!this._autoResumeTried) {
+      this._autoResumeTried = true;
+      return true;
+    }
+    return false;
   }
   _ensureRunningThen(onReady, fromGesture = false) {
     this.init();
