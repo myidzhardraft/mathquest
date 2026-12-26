@@ -19,15 +19,24 @@ class AudioManager {
     this.theme = 'adventure';
     this.bgmPaused = false;
     this.hiddenPaused = typeof document !== 'undefined' ? !!document.hidden : false;
-    this._resuming = false;
     // Selalu aktif (tidak di-mute) setiap kali halaman di-refresh
     this.muted = false;
+    this._justUnlockedAt = 0;
     try { localStorage.removeItem('mq_muted'); } catch {}
     this.unlockBound = false;
+    this._syncDomState();
   }
   isIntroBlocking() {
     const el = typeof document !== 'undefined' ? document.getElementById('intro3d') : null;
     return Boolean(el && !el.hidden);
+  }
+  _syncDomState() {
+    if (typeof document === 'undefined' || !document.body) return;
+    let st = 'suspended';
+    if (this.muted) st = 'muted';
+    else if (this.ctx && this.ctx.state === 'running' && this.activeSource) st = 'playing';
+    else if (this.ctx && this.ctx.state === 'running') st = 'ready';
+    document.body.dataset.audio = st;
   }
   init() {
     if (!this.ctx) {
@@ -52,49 +61,65 @@ class AudioManager {
       this.compressor.connect(this.master);
       this.master.connect(this.ctx.destination);
       this.ctx.onstatechange = () => {
-        if (this.ctx && this.ctx.state === 'running' && !this.activeSource && !this.muted && !this.bgmPaused && !this.hiddenPaused && !this.isIntroBlocking()) {
-          this._startTargetTheme();
+        if (this.ctx && this.ctx.state === 'running') {
+          this._justUnlockedAt = Date.now();
+          if (!this.activeSource && !this.muted && !this.bgmPaused && !this.hiddenPaused && !this.isIntroBlocking()) {
+            this._startTargetTheme();
+          }
         }
+        this._syncDomState();
       };
+      this._syncDomState();
     }
   }
   bindGestureUnlock() {
     if (this.unlockBound) return;
     this.unlockBound = true;
+    const evs = ['pointerdown', 'click', 'touchend', 'keydown'];
     const onGesture = () => {
-      this.unlock();
-      if (this.ctx && this.ctx.state === 'running') {
-        ['pointerdown', 'keydown', 'touchstart'].forEach(ev => window.removeEventListener(ev, onGesture, true));
+      this.unlock(true);
+      if (this.ctx && this.ctx.state === 'running' && this.activeSource) {
+        evs.forEach(ev => window.removeEventListener(ev, onGesture, true));
+        this.unlockBound = false;
       }
     };
-    ['pointerdown', 'keydown', 'touchstart'].forEach(ev => window.addEventListener(ev, onGesture, { capture: true, passive: true }));
+    evs.forEach(ev => window.addEventListener(ev, onGesture, { capture: true, passive: true }));
   }
-  _ensureRunningThen(onReady) {
+  _canAttemptResume(fromGesture = false) {
+    if (fromGesture) return true;
+    const ua = typeof navigator !== 'undefined' ? navigator.userActivation : null;
+    return Boolean(ua && (ua.isActive || ua.hasBeenActive));
+  }
+  _ensureRunningThen(onReady, fromGesture = false) {
     this.init();
     if (!this.ctx) return;
     if (this.ctx.state === 'running') {
       if (onReady) onReady();
+      this._syncDomState();
       return;
     }
-    if (this.ctx.state === 'suspended' && !this._resuming) {
-      this._resuming = true;
+    if (this.ctx.state === 'suspended' && this._canAttemptResume(fromGesture)) {
       this.ctx.resume().then(() => {
-        this._resuming = false;
         if (this.ctx && this.ctx.state === 'running') {
+          this._justUnlockedAt = this._justUnlockedAt || Date.now();
           if (onReady) onReady();
           else this._startTargetTheme();
         }
-      }).catch(() => { this._resuming = false; });
+        this._syncDomState();
+      }).catch(() => { this._syncDomState(); });
+    } else {
+      this._syncDomState();
     }
   }
-  unlock() {
-    this._ensureRunningThen(() => this._startTargetTheme());
+  unlock(fromGesture = false) {
+    this.bindGestureUnlock();
+    this._ensureRunningThen(() => this._startTargetTheme(), fromGesture);
   }
   tryStartBgm(theme) {
     this.bgmPaused = false;
     if (theme) this.setBgmTheme(theme);
     this.bindGestureUnlock();
-    this._ensureRunningThen(() => this._startTargetTheme());
+    this._ensureRunningThen(() => this._startTargetTheme(), false);
   }
   setBgmTheme(theme) {
     const allowed = ['adventure', 'lab', 'battle', 'game'];
@@ -102,7 +127,7 @@ class AudioManager {
     if (this.theme === next && this.activeSource && !this.bgmPaused && !this.hiddenPaused && !this.muted) return;
     this.theme = next;
     if (!this.bgmPaused && !this.hiddenPaused && !this.muted && !this.isIntroBlocking()) {
-      this._ensureRunningThen(() => this._startTargetTheme());
+      this._ensureRunningThen(() => this._startTargetTheme(), false);
     }
   }
   stopBgm(fadeSec = 0.08) {
@@ -111,6 +136,7 @@ class AudioManager {
       this.activeSource = null;
       this.activeBus = null;
       this.activeTheme = '';
+      this._syncDomState();
       return;
     }
     const oldSrc = this.activeSource;
@@ -118,6 +144,7 @@ class AudioManager {
     this.activeSource = null;
     this.activeBus = null;
     this.activeTheme = '';
+    this._syncDomState();
     if (oldSrc || oldBus) {
       const now = this.ctx.currentTime;
       if (oldBus) {
@@ -137,10 +164,10 @@ class AudioManager {
     }
   }
   _startTargetTheme() {
-    if (!this.ctx || this.ctx.state !== 'running') return;
-    if (this.muted || this.bgmPaused || this.hiddenPaused || this.isIntroBlocking()) return;
+    if (!this.ctx || this.ctx.state !== 'running') { this._syncDomState(); return; }
+    if (this.muted || this.bgmPaused || this.hiddenPaused || this.isIntroBlocking()) { this._syncDomState(); return; }
     const target = this.theme || 'adventure';
-    if (this.activeSource && this.activeTheme === target) return;
+    if (this.activeSource && this.activeTheme === target) { this._syncDomState(); return; }
 
     this.stopBgm(0.08);
     const token = ++this.playToken;
@@ -170,12 +197,14 @@ class AudioManager {
         this.activeSource = null;
         this.activeBus = null;
         this.activeTheme = '';
+        this._syncDomState();
       }
     };
     this.activeSource = src;
     this.activeBus = bus;
     this.activeTheme = target;
     src.start(now + 0.01);
+    this._syncDomState();
   }
   pauseBgm() {
     this.bgmPaused = true;
@@ -184,7 +213,7 @@ class AudioManager {
   resumeBgm() {
     this.bgmPaused = false;
     if (!this.muted && !this.hiddenPaused && !this.isIntroBlocking()) {
-      this._ensureRunningThen(() => this._startTargetTheme());
+      this._ensureRunningThen(() => this._startTargetTheme(), true);
     }
   }
   handleVisibilityChange(hidden) {
@@ -192,7 +221,7 @@ class AudioManager {
     if (this.hiddenPaused) {
       this.stopBgm(0.05);
     } else if (!this.bgmPaused && !this.muted && !this.isIntroBlocking()) {
-      this._ensureRunningThen(() => this._startTargetTheme());
+      this._ensureRunningThen(() => this._startTargetTheme(), false);
     }
   }
   toggleMute() {
@@ -206,14 +235,20 @@ class AudioManager {
     }
     if (this.muted) this.stopBgm(0.06);
     else if (!this.bgmPaused && !this.hiddenPaused && !this.isIntroBlocking()) {
-      this._ensureRunningThen(() => this._startTargetTheme());
+      this._ensureRunningThen(() => this._startTargetTheme(), true);
     }
+    this._syncDomState();
     return this.muted;
   }
   play(type) {
     if (this.muted) return;
-    this.unlock();
-    if (!this.ctx || this.ctx.state !== 'running') return;
+    this._ensureRunningThen(() => {
+      this._emitSfx(type);
+      this._startTargetTheme();
+    }, true);
+  }
+  _emitSfx(type) {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
     const c = this.ctx;
     const now = c.currentTime;
     const dest = this.sfxGain || c.destination;
@@ -1147,6 +1182,14 @@ function navigate(page, params = {}, opts = {}) {
 }
 
 function toggleSound() {
+  const justActivated = audio._justUnlockedAt && (Date.now() - audio._justUnlockedAt) < 450;
+  if (!audio.muted && (!audio.ctx || audio.ctx.state !== 'running' || justActivated)) {
+    audio._justUnlockedAt = 0;
+    audio.unlock(true);
+    audio.tryStartBgm(bgmMoodForPage(currentPage));
+    audio.play('click');
+    return render();
+  }
   audio.toggleMute();
   audio.play('click');
   render();

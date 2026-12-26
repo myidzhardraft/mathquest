@@ -29,7 +29,7 @@
     const nSamples = Math.min(total - 1, Math.floor(durSec * sr));
     if (nSamples <= 200) return;
     const startIdx = Math.round(startSec * sr);
-    const fadeSamples = Math.min(Math.floor(sr * 0.16), Math.floor(nSamples * 0.35));
+    const fadeSamples = Math.max(1, Math.min(Math.floor(sr * 0.16), Math.floor(nSamples * 0.35)));
     const freqs = chordMidi.map(midiHz);
     const invCount = 1 / Math.max(1, freqs.length);
 
@@ -484,7 +484,8 @@
       const sr = ctx.sampleRate || 44100;
       const pcm = renderScoreSamples(themeName, sr);
       const buffer = ctx.createBuffer(1, pcm.length, sr);
-      buffer.copyToChannel(pcm, 0);
+      if (buffer.copyToChannel) buffer.copyToChannel(pcm, 0);
+      else buffer.getChannelData(0).set(pcm);
       return buffer;
     }
   };
